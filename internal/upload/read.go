@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const imageReadError = "Não foi possível carregar a imagem"
+
 type AttachmentReader interface {
 	GetMessageAttachment(context.Context, uuid.UUID) (GetMessageAttachmentRow, error)
 }
@@ -48,12 +50,12 @@ func (h *ReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, "Não foi possível carregar a imagem", http.StatusInternalServerError)
+		http.Error(w, imageReadError, http.StatusInternalServerError)
 		return
 	}
 	allowed, err := h.access.CanAccess(r.Context(), item.RoomID, claims)
 	if err != nil {
-		http.Error(w, "Não foi possível carregar a imagem", http.StatusInternalServerError)
+		http.Error(w, imageReadError, http.StatusInternalServerError)
 		return
 	}
 	if !allowed {
@@ -62,7 +64,7 @@ func (h *ReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	signed, err := h.signer.PresignGet(r.Context(), item.ObjectKey, h.ttl)
 	if err != nil {
-		http.Error(w, "Não foi possível carregar a imagem", http.StatusInternalServerError)
+		http.Error(w, imageReadError, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

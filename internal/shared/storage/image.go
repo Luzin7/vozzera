@@ -3,10 +3,10 @@ package storage
 import (
 	"bytes"
 	"errors"
-	_ "golang.org/x/image/webp"
+	_ "golang.org/x/image/webp" // Register the WebP decoder.
 	"image"
-	_ "image/jpeg"
-	_ "image/png"
+	_ "image/jpeg" // Register the JPEG decoder.
+	_ "image/png"  // Register the PNG decoder.
 )
 
 var ErrUnsupportedImage = errors.New("formato de imagem não suportado")

@@ -30,7 +30,7 @@ func (f *fakeUploader) Create(_ context.Context, _ CreateAttachmentParams) error
 	}
 	return nil
 }
-func (f *fakeUploader) Put(_ context.Context, _ string, _ string, _ []byte) error {
+func (f *fakeUploader) Put(_ context.Context, _, _ string, _ []byte) error {
 	f.puts++
 	return nil
 }

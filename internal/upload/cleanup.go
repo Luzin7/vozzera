@@ -84,46 +84,58 @@ func (c *Cleaner) Sweep(ctx context.Context) {
 		log.Printf("upload.list_failed err=%q", err)
 	}
 	if err == nil {
-		q := New(c.pool)
-		present := make(map[string]bool, len(objects))
-		for _, object := range objects {
-			present[object.Key] = true
-		}
-		rows, queryErr := q.OldAttachmentKeys(ctx)
-		if queryErr != nil {
-			failures++
-			log.Printf("upload.rows_failed err=%q", queryErr)
-		}
-		for _, row := range rows {
-			if present[row.ObjectKey] {
-				continue
-			}
-			if deleteErr := q.DeleteAttachmentByID(ctx, row.ID); deleteErr != nil {
-				failures++
-				continue
-			}
-			missing++
-		}
-		for _, object := range objects {
-			if time.Since(object.LastModified) < 24*time.Hour {
-				continue
-			}
-			exists, err := q.AttachmentKeyExists(ctx, object.Key)
-			if err != nil {
-				failures++
-				continue
-			}
-			if exists {
-				continue
-			}
-			if err = c.store.Delete(ctx, object.Key); err != nil {
-				failures++
-				continue
-			}
-			orphaned++
-		}
+		missing, orphaned, failures = c.reconcile(ctx, objects, failures)
 	}
 	log.Printf("upload.sweep abandoned_swept=%d orphan_swept=%d object_orphan_swept=%d errors=%d", count, missing, orphaned, failures)
+}
+
+func (c *Cleaner) reconcile(ctx context.Context, objects []storage.ObjectInfo, failures int) (int, int, int) {
+	q := New(c.pool)
+	present := make(map[string]bool, len(objects))
+	for _, object := range objects {
+		present[object.Key] = true
+	}
+	rows, err := q.OldAttachmentKeys(ctx)
+	if err != nil {
+		log.Printf("upload.rows_failed err=%q", err)
+		return 0, 0, failures + 1
+	}
+	missing := 0
+	for _, row := range rows {
+		if present[row.ObjectKey] {
+			continue
+		}
+		if err := q.DeleteAttachmentByID(ctx, row.ID); err != nil {
+			failures++
+			continue
+		}
+		missing++
+	}
+	orphaned, orphanErrors := c.removeOrphans(ctx, q, objects)
+	return missing, orphaned, failures + orphanErrors
+}
+
+func (c *Cleaner) removeOrphans(ctx context.Context, q *Queries, objects []storage.ObjectInfo) (int, int) {
+	orphaned, failures := 0, 0
+	for _, object := range objects {
+		if time.Since(object.LastModified) < 24*time.Hour {
+			continue
+		}
+		exists, err := q.AttachmentKeyExists(ctx, object.Key)
+		if err != nil {
+			failures++
+			continue
+		}
+		if exists {
+			continue
+		}
+		if err := c.store.Delete(ctx, object.Key); err != nil {
+			failures++
+			continue
+		}
+		orphaned++
+	}
+	return orphaned, failures
 }
 
 func (c *Cleaner) Run(ctx context.Context) {
