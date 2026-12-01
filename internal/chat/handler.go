@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,11 +23,14 @@ type ReactionRequest struct {
 }
 
 type ChatDeps struct {
-	Repo       Repository
-	RoomAccess RoomAccess
-	Publisher  realtime.Publisher
-	Transactor Transactor
-	AuthMW     func(http.Handler) http.Handler
+	Repo              Repository
+	RoomAccess        RoomAccess
+	Publisher         realtime.Publisher
+	Transactor        Transactor
+	AuthMW            func(http.Handler) http.Handler
+	AttachmentSigner  AttachmentSigner
+	AttachmentTTL     time.Duration
+	AttachmentCleaner AttachmentCleaner
 }
 
 type Handler struct {
@@ -47,6 +51,9 @@ func RegisterHandlers(mux *http.ServeMux, deps ChatDeps) {
 		removeReaction: NewRemoveReactionService(deps.Repo, deps.Publisher),
 		roomAccess:     deps.RoomAccess,
 	}
+
+	h.getMessages.ConfigureAttachments(deps.AttachmentSigner, deps.AttachmentTTL)
+	h.deleteMessage.ConfigureCleaner(deps.AttachmentCleaner)
 
 	mux.Handle("GET /api/rooms/{id}/messages", deps.AuthMW(http.HandlerFunc(h.handleGetMessages)))
 	mux.Handle("PATCH /api/rooms/{id}/messages/{content_id}", deps.AuthMW(http.HandlerFunc(h.handleUpdateMessage)))
@@ -93,7 +100,7 @@ func (h *Handler) handleGetMessages(w http.ResponseWriter, r *http.Request) {
 	if out.NextBefore != "" {
 		w.Header().Set(nextBeforeHeader, out.NextBefore)
 	}
-	httpx.WriteJSON(w, http.StatusOK, MessagesPresenter(out.Messages, out.Reactions))
+	httpx.WriteJSON(w, http.StatusOK, MessagesPresenterWithAttachments(out.Messages, out.Reactions, out.Attachments))
 }
 
 func (h *Handler) handleUpdateMessage(w http.ResponseWriter, r *http.Request) {

@@ -66,6 +66,7 @@ type Config struct {
 	SwaggerBasicUser          string
 	SwaggerBasicPassword      string
 	MailjetConfig             MailjetConfig
+	UploadConfig              UploadConfig
 
 	invalidDurations []error
 }
@@ -80,6 +81,7 @@ func Load() *Config {
 
 	cfg := &Config{
 		Environment:               resolveEnvironment(),
+		UploadConfig:              loadUploadConfig(),
 		DatabaseURL:               os.Getenv("DATABASE_URL"),
 		InviteCode:                os.Getenv("INVITE_CODE"),
 		Port:                      port,

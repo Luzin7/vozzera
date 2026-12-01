@@ -94,3 +94,12 @@ FROM message_reactions r
 WHERE r.message_id = ANY(sqlc.slice('message_ids')::uuid[])
 GROUP BY r.message_id, r.emoji
 ORDER BY r.message_id, MIN(r.created_at), r.emoji;
+
+-- name: ClaimAttachment :one
+UPDATE attachments SET message_id = $1
+WHERE id = $2 AND owner_id = $3 AND message_id IS NULL
+RETURNING id, object_key, content_type, size_bytes;
+
+-- name: GetMessageAttachments :many
+SELECT id, message_id, object_key, content_type, size_bytes FROM attachments
+WHERE message_id = ANY($1::uuid[]) ORDER BY created_at, id;

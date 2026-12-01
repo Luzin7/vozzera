@@ -12,6 +12,19 @@ jobs:
     timeout-minutes: 15
 
     services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vozzera
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d vozzera"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       valkey:
         image: valkey/valkey:8-alpine
         ports:
@@ -24,6 +37,8 @@ jobs:
 
     env:
       KV_TEST_URL: redis://localhost:6379/15
+      VOZZERA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/vozzera?sslmode=disable
+      TZ: UTC
 
     steps:
       - name: Checkout repository
@@ -46,11 +61,17 @@ jobs:
       - name: Tidy
         run: go mod tidy && git diff --exit-code go.mod go.sum
 
+      - name: Generate database code
+        run: go tool sqlc generate
+
       - name: Vet
         run: go vet ./...
 
       - name: Build
         run: go build ./...
+
+      - name: Migrate test database
+        run: go tool goose -dir sql/migrations postgres "$VOZZERA_TEST_DATABASE_URL" up
 
       - name: Test
         run: go test -race -count=1 ./...

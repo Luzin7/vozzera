@@ -16,6 +16,7 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/infra/keyvalue"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mail"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mailjet"
+	"github.com/Luzin7/vozzera-backend/internal/infra/r2"
 	"github.com/Luzin7/vozzera-backend/internal/presence"
 	"github.com/Luzin7/vozzera-backend/internal/room"
 	"github.com/Luzin7/vozzera-backend/internal/shared/config"
@@ -24,6 +25,7 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/Luzin7/vozzera-backend/internal/swagger"
 	"github.com/Luzin7/vozzera-backend/internal/transport/ws"
+	"github.com/Luzin7/vozzera-backend/internal/upload"
 	"github.com/Luzin7/vozzera-backend/internal/voice"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -103,6 +105,25 @@ func main() {
 	go hub.Run()
 
 	sender := chat.NewSendMessageService(chatQueries, hub)
+	var imageHandler http.Handler = upload.NewHandler(nil, nil, 0, 0)
+	var imageSigner chat.AttachmentSigner
+	var imageCleaner *upload.Cleaner
+	var attachmentCleaner chat.AttachmentCleaner
+	var imageReadHandler http.Handler = upload.NewReadHandler(nil, nil, nil, 0)
+	var imageCancelHandler http.Handler = upload.NewCancelHandler(nil, nil)
+	if cfg.UploadConfig.Bucket != "" {
+		images := r2.NewClient(r2.Config{AccountID: cfg.UploadConfig.AccountID, AccessKeyID: cfg.UploadConfig.AccessKeyID, SecretAccessKey: cfg.UploadConfig.SecretAccessKey, Bucket: cfg.UploadConfig.Bucket})
+		service := upload.NewUploadService(upload.NewPgOwnerTransactor(pool), upload.NewStorageWriter(images), cfg.UploadConfig.QuotaBytes)
+		handler := upload.NewHandler(service, images, cfg.UploadConfig.MaxBytes, cfg.UploadConfig.ViewTTL)
+		handler.ConfigureRateLimiter(keyvalue.NewUploadRateLimiter(kvClient, cfg.KeyValueKeyPrefix()))
+		imageHandler = handler
+		imageSigner = images
+		imageCleaner = upload.NewCleaner(pool, images)
+		attachmentCleaner = imageCleaner
+		imageReadHandler = upload.NewReadHandler(upload.New(pool), room.NewAccess(roomQueries), images, cfg.UploadConfig.ViewTTL)
+		imageCancelHandler = upload.NewCancelHandler(pool, upload.NewStorageWriter(images))
+		sender.ConfigureAttachments(chat.NewPgTransactor(pool), images, cfg.UploadConfig.ViewTTL)
+	}
 	wsRouter := ws.NewRouter()
 
 	revocationBus := keyvalue.NewRevocationBus(kvClient, cfg.KeyValueKeyPrefix())
@@ -130,6 +151,10 @@ func main() {
 	}
 	var bgWg sync.WaitGroup
 	bgWg.Add(7)
+	if imageCleaner != nil {
+		bgWg.Add(1)
+		go func() { defer bgWg.Done(); imageCleaner.Run(rootCtx) }()
+	}
 	go func() {
 		defer bgWg.Done()
 		usersTotalStore.Subscribe(rootCtx, presenceSvc)
@@ -187,6 +212,7 @@ func main() {
 	issuer := voice.NewTokenIssuer(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 
 	rateLimiter := httpx.NewRateLimiter(map[string]httpx.RateLimitRule{
+		"/api/attachments/":    {Limit: 120, Window: time.Minute},
 		"/api/login":           {Limit: 10, Window: time.Minute},
 		"/api/register":        {Limit: 5, Window: time.Minute},
 		"/api/logout":          {Limit: 30, Window: time.Minute},
@@ -199,6 +225,10 @@ func main() {
 		"/api/presence":        {Limit: 60, Window: time.Minute},
 	}, cfg.ClientIPHeader)
 	logClientIPSource(cfg.ClientIPHeader)
+
+	mux.Handle("POST /api/uploads", authMw(imageHandler))
+	mux.Handle("DELETE /api/uploads/{id}", authMw(imageCancelHandler))
+	mux.Handle("GET /api/attachments/{id}/url", authMw(imageReadHandler))
 
 	auth.RegisterHandlers(mux, auth.AuthDeps{
 		Repo:             authQueries,
@@ -214,11 +244,14 @@ func main() {
 	})
 
 	chat.RegisterHandlers(mux, chat.ChatDeps{
-		Repo:       chatQueries,
-		RoomAccess: room.NewAccess(roomQueries),
-		Publisher:  hub,
-		Transactor: chat.NewPgTransactor(pool),
-		AuthMW:     authMw,
+		AttachmentSigner:  imageSigner,
+		AttachmentCleaner: attachmentCleaner,
+		AttachmentTTL:     cfg.UploadConfig.ViewTTL,
+		Repo:              chatQueries,
+		RoomAccess:        room.NewAccess(roomQueries),
+		Publisher:         hub,
+		Transactor:        chat.NewPgTransactor(pool),
+		AuthMW:            authMw,
 	})
 
 	room.RegisterHandlers(mux, room.RoomDeps{
@@ -335,6 +368,9 @@ func validateBootConfig(cfg *config.Config) error {
 		return err
 	}
 	if err := cfg.ValidateSwagger(); err != nil {
+		return err
+	}
+	if err := cfg.UploadConfig.Validate(); err != nil {
 		return err
 	}
 	if !cfg.IsProduction() {
