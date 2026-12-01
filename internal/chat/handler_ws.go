@@ -75,14 +75,15 @@ func RegisterChatHandlers(r *ws.Router, deps ChatHandlerDeps) {
 
 	r.Handle(CmdMessage, func(ctx context.Context, c *realtime.Client, data json.RawMessage) error {
 		var cmd struct {
-			RoomID           uuid.UUID `json:"room_id"`
-			Content          string    `json:"content"`
-			ReplyToMessageID *string   `json:"reply_to_message_id"`
+			RoomID           uuid.UUID   `json:"room_id"`
+			Content          string      `json:"content"`
+			ReplyToMessageID *string     `json:"reply_to_message_id"`
+			AttachmentIDs    []uuid.UUID `json:"attachment_ids"`
 		}
 		if err := json.Unmarshal(data, &cmd); err != nil {
 			return nil
 		}
-		if cmd.RoomID == uuid.Nil || cmd.Content == "" {
+		if cmd.RoomID == uuid.Nil || (cmd.Content == "" && len(cmd.AttachmentIDs) == 0) {
 			return nil
 		}
 		replyTo, err := parseReplyToMessageID(cmd.ReplyToMessageID)
@@ -104,6 +105,7 @@ func RegisterChatHandlers(r *ws.Router, deps ChatHandlerDeps) {
 			Username:         c.Username,
 			Content:          cmd.Content,
 			ReplyToMessageID: replyTo,
+			AttachmentIDs:    cmd.AttachmentIDs,
 		})
 		return err
 	})

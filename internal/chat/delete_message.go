@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
@@ -25,11 +26,18 @@ type DeleteMessageOutput struct {
 type DeleteMessageService struct {
 	repo      Repository
 	publisher realtime.Publisher
+	cleaner   AttachmentCleaner
 }
 
 func NewDeleteMessageService(repo Repository, publisher realtime.Publisher) *DeleteMessageService {
 	return &DeleteMessageService{repo: repo, publisher: publisher}
 }
+
+type AttachmentCleaner interface {
+	DeleteForMessage(context.Context, uuid.UUID) error
+}
+
+func (s *DeleteMessageService) ConfigureCleaner(cleaner AttachmentCleaner) { s.cleaner = cleaner }
 
 func (s *DeleteMessageService) Execute(ctx context.Context, in DeleteMessageInput) (DeleteMessageOutput, error) {
 	msg, err := s.repo.DeleteMessage(ctx, DeleteMessageParams{
@@ -43,6 +51,14 @@ func (s *DeleteMessageService) Execute(ctx context.Context, in DeleteMessageInpu
 	}
 	if err != nil {
 		return DeleteMessageOutput{}, ErrDeleteMessage(err)
+	}
+
+	if s.cleaner != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if cleanupErr := s.cleaner.DeleteForMessage(cleanupCtx, msg.ID); cleanupErr != nil {
+			log.Printf("upload.message_cleanup_failed message=%s err=%q", msg.ID, cleanupErr)
+		}
+		cancel()
 	}
 
 	payload := MessageDeletedPayload{

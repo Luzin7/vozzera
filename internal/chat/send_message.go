@@ -21,6 +21,7 @@ type SendMessageInput struct {
 	Username         string
 	Content          string
 	ReplyToMessageID *uuid.UUID
+	AttachmentIDs    []uuid.UUID
 }
 
 type SendMessageOutput struct {
@@ -33,18 +34,31 @@ type SendMessageOutput struct {
 	ReplyTo   *ReplyToPayload
 }
 type SendMessageService struct {
-	repo      Repository
-	publisher realtime.Publisher
+	repo          Repository
+	publisher     realtime.Publisher
+	transactor    Transactor
+	signer        AttachmentSigner
+	attachmentTTL time.Duration
 }
 
 func NewSendMessageService(repo Repository, publisher realtime.Publisher) *SendMessageService {
 	return &SendMessageService{repo: repo, publisher: publisher}
 }
 
+func (s *SendMessageService) ConfigureAttachments(tx Transactor, signer AttachmentSigner, ttl time.Duration) {
+	s.transactor = tx
+	s.signer = signer
+	s.attachmentTTL = ttl
+}
+
 func (s *SendMessageService) Execute(ctx context.Context, in SendMessageInput) (SendMessageOutput, error) {
 	content := strings.TrimSpace(in.Content)
-	if content == "" || len(content) > 4000 {
+	if (content == "" && len(in.AttachmentIDs) == 0) || len(content) > 4000 {
 		return SendMessageOutput{}, ErrInvalidContent
+	}
+
+	if err := validateAttachmentIDs(in.AttachmentIDs); err != nil {
+		return SendMessageOutput{}, err
 	}
 
 	replyTo, err := s.resolveReplyTo(ctx, in)
@@ -53,27 +67,32 @@ func (s *SendMessageService) Execute(ctx context.Context, in SendMessageInput) (
 	}
 
 	replyToID, replyToUsername, replyToContent := replyToColumns(replyTo)
-	msg, err := s.repo.CreateMessage(ctx, CreateMessageParams{
-		RoomID:           in.RoomID,
-		UserID:           in.UserID,
-		Content:          pgtype.Text{String: content, Valid: true},
-		ReplyToMessageID: replyToID,
-		ReplyToUsername:  replyToUsername,
-		ReplyToContent:   replyToContent,
-	})
+	var msg CreateMessageRow
+	attachments := []AttachmentPayload{}
+	create := func(repo Repository) error {
+		var err error
+		msg, err = repo.CreateMessage(ctx, CreateMessageParams{RoomID: in.RoomID, UserID: in.UserID, Content: pgtype.Text{String: content, Valid: true}, ReplyToMessageID: replyToID, ReplyToUsername: replyToUsername, ReplyToContent: replyToContent})
+		if err != nil {
+			return ErrCreateMessage(err)
+		}
+		attachments, err = claimAttachments(ctx, repo, s.signer, s.attachmentTTL, msg.ID, in.UserID, in.AttachmentIDs)
+		return err
+	}
+	err = s.persistMessage(ctx, in.AttachmentIDs, create)
 	if err != nil {
-		return SendMessageOutput{}, ErrCreateMessage(err)
+		return SendMessageOutput{}, err
 	}
 
 	payload := MessagePayload{
-		ID:        msg.ID,
-		RoomID:    msg.RoomID,
-		UserID:    in.UserID,
-		Username:  in.Username,
-		Content:   msg.Content.String,
-		CreatedAt: msg.CreatedAt.Time,
-		ReplyTo:   replyTo,
-		Reactions: []ReactionSummary{},
+		ID:          msg.ID,
+		RoomID:      msg.RoomID,
+		UserID:      in.UserID,
+		Username:    in.Username,
+		Content:     msg.Content.String,
+		CreatedAt:   msg.CreatedAt.Time,
+		ReplyTo:     replyTo,
+		Reactions:   []ReactionSummary{},
+		Attachments: attachments,
 	}
 
 	payloadBytes, err := json.Marshal(payload)
@@ -137,4 +156,14 @@ func replyToColumns(replyTo *ReplyToPayload) (pgtype.UUID, pgtype.Text, pgtype.T
 	return pgtype.UUID{Bytes: replyTo.ID, Valid: true},
 		pgtype.Text{String: replyTo.Username, Valid: true},
 		pgtype.Text{String: replyTo.Content, Valid: true}
+}
+
+func (s *SendMessageService) persistMessage(ctx context.Context, ids []uuid.UUID, create func(Repository) error) error {
+	if len(ids) == 0 {
+		return create(s.repo)
+	}
+	if s.transactor == nil {
+		return ErrAttachmentInvalid
+	}
+	return s.transactor.WithinTx(ctx, TxLimits{LockTimeout: 2 * time.Second, StatementTimeout: 5 * time.Second}, create)
 }

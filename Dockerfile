@@ -7,6 +7,8 @@ RUN go mod download
 
 COPY . .
 
+RUN go tool sqlc generate
+
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o server ./cmd/api
 
 FROM alpine:latest

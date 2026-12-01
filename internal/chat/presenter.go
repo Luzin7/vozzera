@@ -8,13 +8,14 @@ import (
 )
 
 type MessageResponse struct {
-	ID        uuid.UUID          `json:"id"`
-	Content   string             `json:"content"`
-	CreatedAt string             `json:"created_at"`
-	UserID    uuid.UUID          `json:"user_id"`
-	Username  string             `json:"username"`
-	ReplyTo   *ReplyToPayload    `json:"reply_to"`
-	Reactions []ReactionResponse `json:"reactions"`
+	ID          uuid.UUID           `json:"id"`
+	Content     string              `json:"content"`
+	CreatedAt   string              `json:"created_at"`
+	UserID      uuid.UUID           `json:"user_id"`
+	Username    string              `json:"username"`
+	ReplyTo     *ReplyToPayload     `json:"reply_to"`
+	Reactions   []ReactionResponse  `json:"reactions"`
+	Attachments []AttachmentPayload `json:"attachments"`
 }
 
 type ReactionResponse struct {
@@ -103,4 +104,15 @@ func DeleteMessagePresenter(msg DeleteMessageRow) DeleteMessageResponse {
 		Content:   msg.Content.String,
 		CreatedAt: msg.CreatedAt.Time.Format(time.RFC3339),
 	}
+}
+
+func MessagesPresenterWithAttachments(messages []GetMessagesByRoomRow, reactions map[uuid.UUID][]ReactionSummary, attachments map[uuid.UUID][]AttachmentPayload) []MessageResponse {
+	result := MessagesPresenter(messages, reactions)
+	for i := range result {
+		result[i].Attachments = attachments[result[i].ID]
+		if result[i].Attachments == nil {
+			result[i].Attachments = []AttachmentPayload{}
+		}
+	}
+	return result
 }
