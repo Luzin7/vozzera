@@ -11,7 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestAttachmentClaimRollsBackDuplicate(t *testing.T) {
+type attachmentFixture struct {
+	ctx    context.Context
+	pool   *pgxpool.Pool
+	roomID uuid.UUID
+	owner  uuid.UUID
+	id     uuid.UUID
+}
+
+func newAttachmentFixture(t *testing.T) attachmentFixture {
+	t.Helper()
 	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
 	if dbURL == "" {
 		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
@@ -21,7 +30,7 @@ func TestAttachmentClaimRollsBackDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	roomID, _, owner, err := seedReactionMessage(ctx, pool, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +40,14 @@ func TestAttachmentClaimRollsBackDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return attachmentFixture{ctx: ctx, pool: pool, roomID: roomID, owner: owner, id: id}
+}
+
+func TestAttachmentClaimRollsBackDuplicate(t *testing.T) {
+	fixture := newAttachmentFixture(t)
+	ctx, pool := fixture.ctx, fixture.pool
+	roomID, owner, id := fixture.roomID, fixture.owner, fixture.id
+	var err error
 	svc := NewSendMessageService(New(pool), &fakePublisher{})
 	svc.ConfigureAttachments(NewPgTransactor(pool), testSigner{}, time.Hour)
 	in := SendMessageInput{RoomID: roomID, UserID: owner, Username: "alice", AttachmentIDs: []uuid.UUID{id}}
@@ -50,25 +67,10 @@ func TestAttachmentClaimRollsBackDuplicate(t *testing.T) {
 }
 
 func TestConcurrentAttachmentClaimsCreateOneMessage(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	roomID, _, owner, err := seedReactionMessage(ctx, pool, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO attachments (id,owner_id,object_key,content_type,size_bytes) VALUES ($1,$2,$3,'image/png',42)`, id, owner, id.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := newAttachmentFixture(t)
+	ctx, pool := fixture.ctx, fixture.pool
+	roomID, owner, id := fixture.roomID, fixture.owner, fixture.id
+	var err error
 	in := SendMessageInput{RoomID: roomID, UserID: owner, Username: "alice", AttachmentIDs: []uuid.UUID{id}}
 	results := make([]error, 2)
 	start := make(chan struct{})
