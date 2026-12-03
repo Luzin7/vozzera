@@ -27,6 +27,8 @@ type fakeRepo struct {
 	cleanupExpiredPasswordResetTokens func(context.Context) error
 	getSessionByID                    func(context.Context, uuid.UUID) (GetSessionByIDRow, error)
 	touchSession                      func(context.Context, TouchSessionParams) error
+	updateProfile                     func(context.Context, UpdateProfileParams) (UpdateProfileRow, error)
+	displayNameMatchesOtherUsername   func(context.Context, DisplayNameMatchesOtherUsernameParams) (bool, error)
 }
 
 func newFakeRepo() *fakeRepo {
@@ -166,3 +168,17 @@ func assertStatus(t *testing.T, err error, want int) {
 }
 
 var _ Repository = (*fakeRepo)(nil)
+
+func (f *fakeRepo) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (UpdateProfileRow, error) {
+	if f.updateProfile == nil {
+		return UpdateProfileRow{}, errors.New("updateProfile não configurado")
+	}
+	return f.updateProfile(ctx, arg)
+}
+
+func (f *fakeRepo) DisplayNameMatchesOtherUsername(ctx context.Context, arg DisplayNameMatchesOtherUsernameParams) (bool, error) {
+	if f.displayNameMatchesOtherUsername == nil {
+		return false, nil
+	}
+	return f.displayNameMatchesOtherUsername(ctx, arg)
+}

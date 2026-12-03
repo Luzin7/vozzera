@@ -3,6 +3,8 @@ package chat
 import (
 	"time"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -13,6 +15,8 @@ type MessageResponse struct {
 	CreatedAt   string              `json:"created_at"`
 	UserID      uuid.UUID           `json:"user_id"`
 	Username    string              `json:"username"`
+	DisplayName string              `json:"display_name"`
+	AvatarURL   string              `json:"avatar_url"`
 	ReplyTo     *ReplyToPayload     `json:"reply_to"`
 	Reactions   []ReactionResponse  `json:"reactions"`
 	Attachments []AttachmentPayload `json:"attachments"`
@@ -49,13 +53,15 @@ func MessagesPresenter(messages []GetMessagesByRoomRow, reactions map[uuid.UUID]
 	result := make([]MessageResponse, 0, len(messages))
 	for _, m := range messages {
 		result = append(result, MessageResponse{
-			ID:        m.ID,
-			Content:   m.Content.String,
-			CreatedAt: m.CreatedAt.Time.Format(time.RFC3339),
-			UserID:    m.UserID,
-			Username:  m.Username,
-			ReplyTo:   replyToPresenter(m.ReplyToID, m.ReplyToUsername, m.ReplyToContent),
-			Reactions: ReactionsPresenter(reactions[m.ID]),
+			ID:          m.ID,
+			Content:     m.Content.String,
+			CreatedAt:   m.CreatedAt.Time.Format(time.RFC3339),
+			UserID:      m.UserID,
+			Username:    m.Username,
+			DisplayName: m.DisplayName,
+			AvatarURL:   profile.AvatarURL(m.UserID, m.AvatarKey, m.AvatarVersion),
+			ReplyTo:     replyToPresenter(m.ReplyToID, m.ReplyToUsername, m.ReplyToContent),
+			Reactions:   ReactionsPresenter(reactions[m.ID]),
 		})
 	}
 	return result

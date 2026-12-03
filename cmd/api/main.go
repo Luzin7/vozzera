@@ -22,6 +22,7 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/shared/config"
 	shareddb "github.com/Luzin7/vozzera-backend/internal/shared/db"
 	"github.com/Luzin7/vozzera-backend/internal/shared/httpx"
+	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/Luzin7/vozzera-backend/internal/swagger"
 	"github.com/Luzin7/vozzera-backend/internal/transport/ws"
@@ -105,6 +106,8 @@ func main() {
 	go hub.Run()
 
 	sender := chat.NewSendMessageService(chatQueries, hub)
+	profileNotifier := auth.NewProfileBroadcaster(authQueries, hub)
+	avatarHandler := auth.NewAvatarHandler(nil, nil, nil, nil, profileNotifier)
 	var imageHandler http.Handler = upload.NewHandler(nil, nil, 0, 0)
 	var imageSigner chat.AttachmentSigner
 	var imageCleaner *upload.Cleaner
@@ -113,6 +116,7 @@ func main() {
 	var imageCancelHandler http.Handler = upload.NewCancelHandler(nil, nil)
 	if cfg.UploadConfig.Bucket != "" {
 		images := r2.NewClient(r2.Config{AccountID: cfg.UploadConfig.AccountID, AccessKeyID: cfg.UploadConfig.AccessKeyID, SecretAccessKey: cfg.UploadConfig.SecretAccessKey, Bucket: cfg.UploadConfig.Bucket})
+		avatarHandler = auth.NewAvatarHandler(auth.NewAvatarService(auth.NewPgAvatarRepository(pool), images), images, authQueries, keyvalue.NewUploadRateLimiter(kvClient, cfg.KeyValueKeyPrefix()), profileNotifier)
 		service := upload.NewUploadService(upload.NewPgOwnerTransactor(pool), upload.NewStorageWriter(images), cfg.UploadConfig.QuotaBytes)
 		handler := upload.NewHandler(service, images, cfg.UploadConfig.MaxBytes, cfg.UploadConfig.ViewTTL)
 		handler.ConfigureRateLimiter(keyvalue.NewUploadRateLimiter(kvClient, cfg.KeyValueKeyPrefix()))
@@ -223,14 +227,21 @@ func main() {
 		"/api/rooms/":          {Limit: 120, Window: time.Minute},
 		"/api/voice/webhook":   {Limit: 120, Window: time.Minute},
 		"/api/presence":        {Limit: 60, Window: time.Minute},
+		"/api/me":              {Limit: 60, Window: time.Minute},
+		"/api/users/":          {Limit: 600, Window: time.Minute, SharedAcrossPaths: true},
 	}, cfg.ClientIPHeader)
 	logClientIPSource(cfg.ClientIPHeader)
 
+	mux.Handle("POST /api/me/avatar", authMw(http.HandlerFunc(avatarHandler.Upload)))
+	mux.Handle("DELETE /api/me/avatar", authMw(http.HandlerFunc(avatarHandler.Remove)))
+	mux.HandleFunc("GET /api/users/{id}/avatar", avatarHandler.Read)
+	mux.Handle("GET /api/users/{id}/profile", authMw(auth.NewProfileReadHandler(authQueries)))
 	mux.Handle("POST /api/uploads", authMw(imageHandler))
 	mux.Handle("DELETE /api/uploads/{id}", authMw(imageCancelHandler))
 	mux.Handle("GET /api/attachments/{id}/url", authMw(imageReadHandler))
 
 	auth.RegisterHandlers(mux, auth.AuthDeps{
+		ProfileNotifier:  profileNotifier,
 		Repo:             authQueries,
 		Transactor:       auth.NewPgTransactor(pool),
 		InviteCode:       cfg.InviteCode,
@@ -423,7 +434,7 @@ func (s *presenceStats) ListUsers(ctx context.Context) ([]realtime.UserPresence,
 
 	users := make([]realtime.UserPresence, len(rows))
 	for i, r := range rows {
-		users[i] = realtime.UserPresence{UserID: r.ID, Username: r.Username}
+		users[i] = realtime.UserPresence{UserID: r.ID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: profile.AvatarURL(r.ID, r.AvatarKey, r.AvatarVersion), StatusText: r.StatusText}
 	}
 	return users, nil
 }

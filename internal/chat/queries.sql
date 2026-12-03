@@ -19,6 +19,9 @@ SELECT
     m.created_at,
     u.id AS user_id,
     u.username,
+    u.display_name,
+    u.avatar_key,
+    u.avatar_version,
     m.reply_to_message_id AS reply_to_id,
     m.reply_to_username,
     m.reply_to_content
@@ -35,6 +38,9 @@ SELECT
     m.created_at,
     u.id AS user_id,
     u.username,
+    u.display_name,
+    u.avatar_key,
+    u.avatar_version,
     m.reply_to_message_id AS reply_to_id,
     m.reply_to_username,
     m.reply_to_content
@@ -103,3 +109,6 @@ RETURNING id, object_key, content_type, size_bytes;
 -- name: GetMessageAttachments :many
 SELECT id, message_id, object_key, content_type, size_bytes FROM attachments
 WHERE message_id = ANY($1::uuid[]) ORDER BY created_at, id;
+
+-- name: GetMessageAuthorProfile :one
+SELECT display_name, avatar_key, avatar_version FROM users WHERE id = $1;

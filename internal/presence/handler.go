@@ -63,17 +63,24 @@ func (h *Handler) handlePresence(
 		onlineMap[id] = true
 	}
 
-	onlineList := make([]realtime.UserPresence, 0, len(h.svc.onlineUsers))
-	for id, u := range h.svc.onlineUsers {
-		onlineList = append(onlineList, realtime.UserPresence{UserID: id, Username: u.Username})
+	onlineFallback := make(map[uuid.UUID]realtime.UserPresence, len(h.svc.onlineUsers))
+	for id, user := range h.svc.onlineUsers {
+		onlineFallback[id] = realtime.UserPresence{UserID: id, Username: user.Username}
 	}
 	h.svc.mu.RUnlock()
 
+	onlineList := make([]realtime.UserPresence, 0, len(onlineFallback))
 	offlineUsers := make([]realtime.UserPresence, 0, len(allUsers))
-	for _, u := range allUsers {
-		if !onlineMap[u.UserID] {
-			offlineUsers = append(offlineUsers, u)
+	for _, user := range allUsers {
+		if onlineMap[user.UserID] {
+			onlineList = append(onlineList, user)
+			delete(onlineFallback, user.UserID)
+			continue
 		}
+		offlineUsers = append(offlineUsers, user)
+	}
+	for _, user := range onlineFallback {
+		onlineList = append(onlineList, user)
 	}
 
 	httpx.WriteJSON(

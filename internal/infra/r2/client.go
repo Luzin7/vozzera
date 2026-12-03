@@ -71,3 +71,11 @@ func (c *Client) PresignGet(ctx context.Context, key string, ttl time.Duration) 
 	}
 	return storage.SignedURL{URL: signed.URL, ExpiresAt: time.Now().Add(ttl)}, nil
 }
+
+func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	result, err := c.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &c.bucket, Key: &key})
+	if err != nil {
+		return nil, "", err
+	}
+	return result.Body, aws.ToString(result.ContentType), nil
+}
