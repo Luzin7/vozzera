@@ -12,6 +12,8 @@ import (
 func subscribeLoop(ctx context.Context, client *redis.Client, channel, name string, onMessage func(payload string), onReconnect func()) {
 	pubsub := client.Subscribe(ctx, channel)
 	defer pubsub.Close()
+	stopClosing := context.AfterFunc(ctx, func() { _ = pubsub.Close() })
+	defer stopClosing()
 
 	for ctx.Err() == nil {
 		message, err := pubsub.ReceiveMessage(ctx)
