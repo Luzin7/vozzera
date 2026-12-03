@@ -5,32 +5,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/Luzin7/vozzera-backend/internal/shared/httpx"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestProfileEndpointIntegration(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	id := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, id, id.String(), id.String()+"@test.local")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	id := seedIntegrationUser(t, pool)
 	mux := http.NewServeMux()
 	RegisterHandlers(mux, AuthDeps{Repo: New(pool), AuthMW: httpx.Auth(func(context.Context, string) (httpx.UserClaims, error) {
 		return httpx.UserClaims{UserID: id}, nil
@@ -50,7 +36,7 @@ func TestProfileEndpointIntegration(t *testing.T) {
 	}
 	w := request(http.MethodGet, "")
 	var got MeResponse
-	if err = json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if w.Code != http.StatusOK || got.DisplayName != "Carol" || got.Bio != "Olá" || got.StatusText != "online" {
@@ -61,7 +47,7 @@ func TestProfileEndpointIntegration(t *testing.T) {
 		t.Fatalf("long name status=%d body=%s", w.Code, w.Body.String())
 	}
 	other := "ana" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
-	_, err = pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, uuid.New(), other, other+"@test.local")
+	_, err := pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, uuid.New(), other, other+"@test.local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,21 +67,9 @@ func TestProfileEndpointIntegration(t *testing.T) {
 }
 
 func TestUpdateProfileReportsChangedOnlyWhenValuesDiffer(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	id := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, id, id.String(), id.String()+"@test.local")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	id := seedIntegrationUser(t, pool)
 	queries := New(pool)
 	params := UpdateProfileParams{ID: id, Bio: pgtype.Text{String: "Olá", Valid: true}}
 	first, err := queries.UpdateProfile(ctx, params)

@@ -3,31 +3,13 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMessageHistoryIncludesProfile(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	roomID, _, owner, err := seedReactionMessage(ctx, pool, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = pool.Exec(ctx, `UPDATE users SET display_name='Carol', avatar_key='avatar', avatar_version=3 WHERE id=$1`, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	roomID, _ := seedProfiledMessage(t, pool)
 	rows, err := New(pool).GetMessagesByRoom(ctx, GetMessagesByRoomParams{RoomID: roomID, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -39,26 +21,11 @@ func TestMessageHistoryIncludesProfile(t *testing.T) {
 }
 
 func TestMessageEventIncludesProfile(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	roomID, _, owner, err := seedReactionMessage(ctx, pool, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = pool.Exec(ctx, `UPDATE users SET display_name='Carol', avatar_key='avatar', avatar_version=3 WHERE id=$1`, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	roomID, owner := seedProfiledMessage(t, pool)
 	publisher := &fakePublisher{}
-	_, err = NewSendMessageService(New(pool), publisher).Execute(ctx, SendMessageInput{RoomID: roomID, UserID: owner, Username: "user", Content: "oi"})
+	_, err := NewSendMessageService(New(pool), publisher).Execute(ctx, SendMessageInput{RoomID: roomID, UserID: owner, Username: "user", Content: "oi"})
 	if err != nil {
 		t.Fatal(err)
 	}

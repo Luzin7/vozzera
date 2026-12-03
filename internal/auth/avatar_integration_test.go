@@ -6,13 +6,9 @@ import (
 	"image"
 	"image/png"
 	"io"
-	"os"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type concurrentAvatarStore struct {
@@ -38,21 +34,9 @@ func (s *concurrentAvatarStore) Delete(_ context.Context, key string) error {
 }
 
 func TestConcurrentAvatarReplacement(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	id := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, id, id.String(), id.String()+"@test.local")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	id := seedIntegrationUser(t, pool)
 	var data bytes.Buffer
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
@@ -89,21 +73,9 @@ func TestConcurrentAvatarReplacement(t *testing.T) {
 }
 
 func TestRemoveMissingAvatarDoesNotChangeVersion(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	id := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, id, id.String(), id.String()+"@test.local")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	id := seedIntegrationUser(t, pool)
 	repo := NewPgAvatarRepository(pool)
 	for range 2 {
 		_, version, err := repo.SwapAvatar(ctx, id, "")
@@ -114,21 +86,9 @@ func TestRemoveMissingAvatarDoesNotChangeVersion(t *testing.T) {
 }
 
 func TestAvatarRetriesAfterRowLockTimeout(t *testing.T) {
-	dbURL := os.Getenv("VOZZERA_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("VOZZERA_TEST_DATABASE_URL não definido")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	id := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO users (id,username,password_hash,email) VALUES ($1,$2,'x',$3)`, id, id.String(), id.String()+"@test.local")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := newIntegrationPool(t)
+	id := seedIntegrationUser(t, pool)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
