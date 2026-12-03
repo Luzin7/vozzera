@@ -27,18 +27,26 @@ func LoginPresenter(out LoginOutput) LoginResponse {
 }
 
 type MeResponse struct {
-	ID       string `json:"id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
-	Email    string `json:"email"`
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	Role        string `json:"role"`
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name"`
+	Bio         string `json:"bio"`
+	StatusText  string `json:"status_text"`
+	AvatarURL   string `json:"avatar_url"`
 }
 
 func MePresenter(out MeOutput) MeResponse {
 	return MeResponse{
-		ID:       out.ID.String(),
-		Username: out.Username,
-		Role:     out.Role,
-		Email:    out.Email,
+		ID:          out.ID.String(),
+		Username:    out.Username,
+		Role:        out.Role,
+		Email:       out.Email,
+		DisplayName: out.DisplayName,
+		Bio:         out.Bio,
+		StatusText:  out.StatusText,
+		AvatarURL:   out.AvatarURL,
 	}
 }
 

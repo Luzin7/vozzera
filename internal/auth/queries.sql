@@ -9,8 +9,7 @@ FROM users
 WHERE username = $1 LIMIT 1;
 
 -- name: GetUserByID :one
-SELECT id, username, password_hash, created_at, role, email
-FROM users
+SELECT * FROM users
 WHERE id = $1 LIMIT 1;
 
 -- name: GetUserByEmail :one
@@ -19,8 +18,7 @@ FROM users
 WHERE email = $1 LIMIT 1;
 
 -- name: GetUserByIdentifier :one
-SELECT id, username, password_hash, created_at, role, email
-FROM users
+SELECT * FROM users
 WHERE username = $1 OR email = $2
 ORDER BY (username = $1) DESC
 LIMIT 1;
@@ -61,6 +59,9 @@ FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.id = $1;
 
+-- name: ListActiveSessionIDs :many
+SELECT id FROM sessions WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND expires_at > NOW();
+
 -- name: TouchSession :exec
 UPDATE sessions
 SET expires_at = $2
@@ -79,5 +80,42 @@ DELETE FROM sessions WHERE expires_at < NOW();
 SELECT COUNT(*) FROM users;
 
 -- name: ListUsers :many
-SELECT id, username FROM users ORDER BY username;
+SELECT id, username, display_name, avatar_key, avatar_version, status_text FROM users ORDER BY username;
 
+-- name: GetProfile :one
+SELECT display_name, bio, status_text, avatar_version FROM users WHERE id = $1;
+
+-- name: UpdateProfile :one
+WITH previous AS (
+  SELECT u.display_name, u.bio, u.status_text FROM users u WHERE u.id = sqlc.arg(id)
+), updated AS (
+  UPDATE users SET
+    display_name = COALESCE(sqlc.narg(display_name), users.display_name),
+    bio = COALESCE(sqlc.narg(bio), users.bio),
+    status_text = COALESCE(sqlc.narg(status_text), users.status_text)
+  WHERE users.id = sqlc.arg(id)
+  RETURNING users.display_name, users.bio, users.status_text, users.avatar_version
+)
+SELECT updated.display_name, updated.bio, updated.status_text, updated.avatar_version,
+  (previous.display_name, previous.bio, previous.status_text) IS DISTINCT FROM (updated.display_name, updated.bio, updated.status_text) AS changed
+FROM updated, previous;
+-- name: DisplayNameMatchesOtherUsername :one
+SELECT EXISTS (
+  SELECT 1 FROM users
+  WHERE lower(immutable_unaccent(username)) = lower(immutable_unaccent(sqlc.arg(display_name)::text))
+    AND id <> sqlc.arg(id)
+);
+
+-- name: LockUserAvatar :one
+SELECT avatar_key, avatar_version FROM users WHERE id = $1 FOR UPDATE;
+
+-- name: SetUserAvatar :one
+UPDATE users SET avatar_key = sqlc.arg(avatar_key), avatar_version = avatar_version + 1
+WHERE id = sqlc.arg(id)
+RETURNING avatar_version;
+
+-- name: GetUserAvatar :one
+SELECT avatar_key, avatar_version FROM users WHERE id = $1;
+-- name: GetPublicProfile :one
+SELECT id, username, display_name, bio, status_text, avatar_key, avatar_version
+FROM users WHERE id = $1;

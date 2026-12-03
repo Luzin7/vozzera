@@ -34,3 +34,8 @@ type TxLimits struct {
 	LockTimeout      time.Duration
 	StatementTimeout time.Duration
 }
+
+type AttachmentRepository interface {
+	ClaimAttachment(context.Context, ClaimAttachmentParams) (ClaimAttachmentRow, error)
+	GetMessageAttachments(context.Context, []uuid.UUID) ([]GetMessageAttachmentsRow, error)
+}

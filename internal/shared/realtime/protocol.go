@@ -30,8 +30,11 @@ func RoomListTopicFor(canModerate bool) Topic {
 }
 
 type UserPresence struct {
-	UserID   uuid.UUID `json:"user_id"`
-	Username string    `json:"username"`
+	UserID      uuid.UUID `json:"user_id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name,omitempty"`
+	AvatarURL   string    `json:"avatar_url,omitempty"`
+	StatusText  string    `json:"status_text,omitempty"`
 }
 
 type Envelope struct {

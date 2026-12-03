@@ -7,6 +7,7 @@ import (
 )
 
 type Repository interface {
+	ProfileWriter
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	GetUserByUsername(ctx context.Context, username string) (GetUserByUsernameRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
@@ -31,6 +32,10 @@ type Transactor interface {
 type SessionRevoker interface {
 	Revoke(ctx context.Context, sessionID uuid.UUID) error
 	RevokeUser(ctx context.Context, userID uuid.UUID) error
+}
+
+type UserObserver interface {
+	UserCreated(ctx context.Context)
 }
 
 type MailSender interface {

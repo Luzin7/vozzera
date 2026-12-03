@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
@@ -33,6 +34,16 @@ type UpdateEmailRequest struct {
 	Email string `json:"email"`
 }
 
+type UpdateProfileRequest struct {
+	DisplayName *string `json:"display_name"`
+	Bio         *string `json:"bio"`
+	StatusText  *string `json:"status_text"`
+}
+
+func (r UpdateProfileRequest) HasFields() bool {
+	return r.DisplayName != nil || r.Bio != nil || r.StatusText != nil
+}
+
 type AuthDeps struct {
 	Repo             Repository
 	Transactor       Transactor
@@ -42,6 +53,8 @@ type AuthDeps struct {
 	AppURL           string
 	Mailer           MailSender
 	Revoker          SessionRevoker
+	ProfileNotifier  ProfileNotifier
+	UserObserver     UserObserver
 	AuthMW           func(http.Handler) http.Handler
 }
 
@@ -50,6 +63,8 @@ type Handler struct {
 	login                *LoginService
 	me                   *MeService
 	logout               *LogoutService
+	profileNotifier      ProfileNotifier
+	updateProfile        *UpdateProfileService
 	updateEmail          *UpdateEmailService
 	requestPasswordReset *RequestPasswordResetService
 	resetPassword        *ResetPasswordService
@@ -57,10 +72,12 @@ type Handler struct {
 
 func RegisterHandlers(mux *http.ServeMux, deps AuthDeps) {
 	h := &Handler{
-		register:             NewRegisterService(deps.Repo, deps.InviteCode),
+		profileNotifier:      deps.ProfileNotifier,
+		register:             NewRegisterService(deps.Repo, deps.InviteCode, deps.UserObserver),
 		login:                NewLoginService(deps.Repo, deps.SessionTTL),
 		me:                   NewMeService(deps.Repo),
 		logout:               NewLogoutService(deps.Repo, deps.Revoker),
+		updateProfile:        NewUpdateProfileService(deps.Repo),
 		updateEmail:          NewUpdateEmailService(deps.Repo),
 		requestPasswordReset: NewRequestPasswordResetService(deps.Repo, deps.Mailer, deps.AppURL, deps.PasswordResetTTL),
 		resetPassword:        NewResetPasswordService(deps.Transactor, deps.Revoker),
@@ -140,8 +157,14 @@ func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Payload inválido", http.StatusBadRequest)
+		return
+	}
 	var req UpdateEmailRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var profileReq UpdateProfileRequest
+	if json.Unmarshal(body, &req) != nil || json.Unmarshal(body, &profileReq) != nil {
 		http.Error(w, "Payload inválido", http.StatusBadRequest)
 		return
 	}
@@ -149,6 +172,23 @@ func (h *Handler) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "Não autenticado", http.StatusUnauthorized)
+		return
+	}
+
+	if profileReq.HasFields() {
+		if req.Email != "" {
+			http.Error(w, "Payload inválido", http.StatusBadRequest)
+			return
+		}
+		profile, err := h.updateProfile.Execute(r.Context(), UpdateProfileInput{UserID: claims.UserID, DisplayName: profileReq.DisplayName, Bio: profileReq.Bio, StatusText: profileReq.StatusText})
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if profile.Changed {
+			notifyProfile(r.Context(), h.profileNotifier, claims.UserID)
+		}
+		httpx.WriteJSON(w, http.StatusOK, profile)
 		return
 	}
 

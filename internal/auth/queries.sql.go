@@ -93,6 +93,79 @@ func (q *Queries) DeleteSessionsByUser(ctx context.Context, userID uuid.UUID) er
 	return err
 }
 
+const displayNameMatchesOtherUsername = `-- name: DisplayNameMatchesOtherUsername :one
+SELECT EXISTS (
+  SELECT 1 FROM users
+  WHERE lower(immutable_unaccent(username)) = lower(immutable_unaccent($1::text))
+    AND id <> $2
+)
+`
+
+type DisplayNameMatchesOtherUsernameParams struct {
+	DisplayName string    `json:"display_name"`
+	ID          uuid.UUID `json:"id"`
+}
+
+func (q *Queries) DisplayNameMatchesOtherUsername(ctx context.Context, arg DisplayNameMatchesOtherUsernameParams) (bool, error) {
+	row := q.db.QueryRow(ctx, displayNameMatchesOtherUsername, arg.DisplayName, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const getProfile = `-- name: GetProfile :one
+SELECT display_name, bio, status_text, avatar_version FROM users WHERE id = $1
+`
+
+type GetProfileRow struct {
+	DisplayName   string `json:"display_name"`
+	Bio           string `json:"bio"`
+	StatusText    string `json:"status_text"`
+	AvatarVersion int32  `json:"avatar_version"`
+}
+
+func (q *Queries) GetProfile(ctx context.Context, id uuid.UUID) (GetProfileRow, error) {
+	row := q.db.QueryRow(ctx, getProfile, id)
+	var i GetProfileRow
+	err := row.Scan(
+		&i.DisplayName,
+		&i.Bio,
+		&i.StatusText,
+		&i.AvatarVersion,
+	)
+	return i, err
+}
+
+const getPublicProfile = `-- name: GetPublicProfile :one
+SELECT id, username, display_name, bio, status_text, avatar_key, avatar_version
+FROM users WHERE id = $1
+`
+
+type GetPublicProfileRow struct {
+	ID            uuid.UUID `json:"id"`
+	Username      string    `json:"username"`
+	DisplayName   string    `json:"display_name"`
+	Bio           string    `json:"bio"`
+	StatusText    string    `json:"status_text"`
+	AvatarKey     string    `json:"avatar_key"`
+	AvatarVersion int32     `json:"avatar_version"`
+}
+
+func (q *Queries) GetPublicProfile(ctx context.Context, id uuid.UUID) (GetPublicProfileRow, error) {
+	row := q.db.QueryRow(ctx, getPublicProfile, id)
+	var i GetPublicProfileRow
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.DisplayName,
+		&i.Bio,
+		&i.StatusText,
+		&i.AvatarKey,
+		&i.AvatarVersion,
+	)
+	return i, err
+}
+
 const getSessionByID = `-- name: GetSessionByID :one
 SELECT s.id AS id, s.expires_at AS expires_at, u.id AS user_id, u.username AS username, u.role AS role
 FROM sessions s
@@ -121,6 +194,22 @@ func (q *Queries) GetSessionByID(ctx context.Context, id uuid.UUID) (GetSessionB
 	return i, err
 }
 
+const getUserAvatar = `-- name: GetUserAvatar :one
+SELECT avatar_key, avatar_version FROM users WHERE id = $1
+`
+
+type GetUserAvatarRow struct {
+	AvatarKey     string `json:"avatar_key"`
+	AvatarVersion int32  `json:"avatar_version"`
+}
+
+func (q *Queries) GetUserAvatar(ctx context.Context, id uuid.UUID) (GetUserAvatarRow, error) {
+	row := q.db.QueryRow(ctx, getUserAvatar, id)
+	var i GetUserAvatarRow
+	err := row.Scan(&i.AvatarKey, &i.AvatarVersion)
+	return i, err
+}
+
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, username, email
 FROM users
@@ -141,8 +230,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, password_hash, created_at, role, email
-FROM users
+SELECT id, username, password_hash, created_at, role, email, display_name, bio, status_text, avatar_key, avatar_version FROM users
 WHERE id = $1 LIMIT 1
 `
 
@@ -156,13 +244,17 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.CreatedAt,
 		&i.Role,
 		&i.Email,
+		&i.DisplayName,
+		&i.Bio,
+		&i.StatusText,
+		&i.AvatarKey,
+		&i.AvatarVersion,
 	)
 	return i, err
 }
 
 const getUserByIdentifier = `-- name: GetUserByIdentifier :one
-SELECT id, username, password_hash, created_at, role, email
-FROM users
+SELECT id, username, password_hash, created_at, role, email, display_name, bio, status_text, avatar_key, avatar_version FROM users
 WHERE username = $1 OR email = $2
 ORDER BY (username = $1) DESC
 LIMIT 1
@@ -183,6 +275,11 @@ func (q *Queries) GetUserByIdentifier(ctx context.Context, arg GetUserByIdentifi
 		&i.CreatedAt,
 		&i.Role,
 		&i.Email,
+		&i.DisplayName,
+		&i.Bio,
+		&i.StatusText,
+		&i.AvatarKey,
+		&i.AvatarVersion,
 	)
 	return i, err
 }
@@ -262,13 +359,41 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (I
 	return i, err
 }
 
+const listActiveSessionIDs = `-- name: ListActiveSessionIDs :many
+SELECT id FROM sessions WHERE id = ANY($1::uuid[]) AND expires_at > NOW()
+`
+
+func (q *Queries) ListActiveSessionIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listActiveSessionIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
-SELECT id, username FROM users ORDER BY username
+SELECT id, username, display_name, avatar_key, avatar_version, status_text FROM users ORDER BY username
 `
 
 type ListUsersRow struct {
-	ID       uuid.UUID `json:"id"`
-	Username string    `json:"username"`
+	ID            uuid.UUID `json:"id"`
+	Username      string    `json:"username"`
+	DisplayName   string    `json:"display_name"`
+	AvatarKey     string    `json:"avatar_key"`
+	AvatarVersion int32     `json:"avatar_version"`
+	StatusText    string    `json:"status_text"`
 }
 
 func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
@@ -280,7 +405,14 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 	var items []ListUsersRow
 	for rows.Next() {
 		var i ListUsersRow
-		if err := rows.Scan(&i.ID, &i.Username); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.DisplayName,
+			&i.AvatarKey,
+			&i.AvatarVersion,
+			&i.StatusText,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -289,6 +421,40 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserAvatar = `-- name: LockUserAvatar :one
+SELECT avatar_key, avatar_version FROM users WHERE id = $1 FOR UPDATE
+`
+
+type LockUserAvatarRow struct {
+	AvatarKey     string `json:"avatar_key"`
+	AvatarVersion int32  `json:"avatar_version"`
+}
+
+func (q *Queries) LockUserAvatar(ctx context.Context, id uuid.UUID) (LockUserAvatarRow, error) {
+	row := q.db.QueryRow(ctx, lockUserAvatar, id)
+	var i LockUserAvatarRow
+	err := row.Scan(&i.AvatarKey, &i.AvatarVersion)
+	return i, err
+}
+
+const setUserAvatar = `-- name: SetUserAvatar :one
+UPDATE users SET avatar_key = $1, avatar_version = avatar_version + 1
+WHERE id = $2
+RETURNING avatar_version
+`
+
+type SetUserAvatarParams struct {
+	AvatarKey string    `json:"avatar_key"`
+	ID        uuid.UUID `json:"id"`
+}
+
+func (q *Queries) SetUserAvatar(ctx context.Context, arg SetUserAvatarParams) (int32, error) {
+	row := q.db.QueryRow(ctx, setUserAvatar, arg.AvatarKey, arg.ID)
+	var avatar_version int32
+	err := row.Scan(&avatar_version)
+	return avatar_version, err
 }
 
 const totalUsers = `-- name: TotalUsers :one
@@ -316,6 +482,55 @@ type TouchSessionParams struct {
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
 	_, err := q.db.Exec(ctx, touchSession, arg.ID, arg.ExpiresAt)
 	return err
+}
+
+const updateProfile = `-- name: UpdateProfile :one
+WITH previous AS (
+  SELECT u.display_name, u.bio, u.status_text FROM users u WHERE u.id = $1
+), updated AS (
+  UPDATE users SET
+    display_name = COALESCE($2, users.display_name),
+    bio = COALESCE($3, users.bio),
+    status_text = COALESCE($4, users.status_text)
+  WHERE users.id = $1
+  RETURNING users.display_name, users.bio, users.status_text, users.avatar_version
+)
+SELECT updated.display_name, updated.bio, updated.status_text, updated.avatar_version,
+  (previous.display_name, previous.bio, previous.status_text) IS DISTINCT FROM (updated.display_name, updated.bio, updated.status_text) AS changed
+FROM updated, previous
+`
+
+type UpdateProfileParams struct {
+	ID          uuid.UUID   `json:"id"`
+	DisplayName pgtype.Text `json:"display_name"`
+	Bio         pgtype.Text `json:"bio"`
+	StatusText  pgtype.Text `json:"status_text"`
+}
+
+type UpdateProfileRow struct {
+	DisplayName   string `json:"display_name"`
+	Bio           string `json:"bio"`
+	StatusText    string `json:"status_text"`
+	AvatarVersion int32  `json:"avatar_version"`
+	Changed       bool   `json:"changed"`
+}
+
+func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (UpdateProfileRow, error) {
+	row := q.db.QueryRow(ctx, updateProfile,
+		arg.ID,
+		arg.DisplayName,
+		arg.Bio,
+		arg.StatusText,
+	)
+	var i UpdateProfileRow
+	err := row.Scan(
+		&i.DisplayName,
+		&i.Bio,
+		&i.StatusText,
+		&i.AvatarVersion,
+		&i.Changed,
+	)
+	return i, err
 }
 
 const updateUserEmail = `-- name: UpdateUserEmail :exec

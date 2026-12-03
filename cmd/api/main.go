@@ -16,14 +16,17 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/infra/keyvalue"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mail"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mailjet"
+	"github.com/Luzin7/vozzera-backend/internal/infra/r2"
 	"github.com/Luzin7/vozzera-backend/internal/presence"
 	"github.com/Luzin7/vozzera-backend/internal/room"
 	"github.com/Luzin7/vozzera-backend/internal/shared/config"
 	shareddb "github.com/Luzin7/vozzera-backend/internal/shared/db"
 	"github.com/Luzin7/vozzera-backend/internal/shared/httpx"
+	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/Luzin7/vozzera-backend/internal/swagger"
 	"github.com/Luzin7/vozzera-backend/internal/transport/ws"
+	"github.com/Luzin7/vozzera-backend/internal/upload"
 	"github.com/Luzin7/vozzera-backend/internal/voice"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -92,38 +95,9 @@ func main() {
 	hub := realtime.NewHub()
 
 	presenceStats := &presenceStats{Queries: authQueries}
-	presenceSvc := presence.NewService(hub, presenceStats)
-	presenceCtx, presenceCancel := context.WithTimeout(
-		context.Background(),
-		5*time.Second,
-	)
-	defer presenceCancel()
-
-	go func() {
-		ticker := time.NewTicker(15 * time.Minute)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-rootCtx.Done():
-				return
-
-			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(
-					rootCtx,
-					5*time.Second,
-				)
-
-				if err := presenceSvc.RefreshTotal(ctx); err != nil {
-					log.Printf("erro ao atualizar total de usuários: %v", err)
-				}
-
-				cancel()
-			}
-		}
-	}()
-
-	if err := presenceSvc.RefreshTotal(presenceCtx); err != nil {
+	usersTotalStore := keyvalue.NewUsersTotalStore(kvClient, cfg.KeyValueKeyPrefix(), cfg.UsersTotalCacheTTL)
+	presenceSvc := presence.NewService(hub, presenceStats, presence.WithTotalCache(usersTotalStore))
+	if err := presenceSvc.LoadTotal(context.Background()); err != nil {
 		log.Fatalf("erro ao carregar total de usuários: %v", err)
 	}
 
@@ -132,7 +106,32 @@ func main() {
 	go hub.Run()
 
 	sender := chat.NewSendMessageService(chatQueries, hub)
+	profileNotifier := auth.NewProfileBroadcaster(authQueries, hub)
+	avatarHandler := auth.NewAvatarHandler(nil, nil, nil, nil, profileNotifier)
+	var imageHandler http.Handler = upload.NewHandler(nil, nil, 0, 0)
+	var imageSigner chat.AttachmentSigner
+	var imageCleaner *upload.Cleaner
+	var attachmentCleaner chat.AttachmentCleaner
+	var imageReadHandler http.Handler = upload.NewReadHandler(nil, nil, nil, 0)
+	var imageCancelHandler http.Handler = upload.NewCancelHandler(nil, nil)
+	if cfg.UploadConfig.Bucket != "" {
+		images := r2.NewClient(r2.Config{AccountID: cfg.UploadConfig.AccountID, AccessKeyID: cfg.UploadConfig.AccessKeyID, SecretAccessKey: cfg.UploadConfig.SecretAccessKey, Bucket: cfg.UploadConfig.Bucket})
+		avatarHandler = auth.NewAvatarHandler(auth.NewAvatarService(auth.NewPgAvatarRepository(pool), images), images, authQueries, keyvalue.NewUploadRateLimiter(kvClient, cfg.KeyValueKeyPrefix()), profileNotifier)
+		service := upload.NewUploadService(upload.NewPgOwnerTransactor(pool), upload.NewStorageWriter(images), cfg.UploadConfig.QuotaBytes)
+		handler := upload.NewHandler(service, images, cfg.UploadConfig.MaxBytes, cfg.UploadConfig.ViewTTL)
+		handler.ConfigureRateLimiter(keyvalue.NewUploadRateLimiter(kvClient, cfg.KeyValueKeyPrefix()))
+		imageHandler = handler
+		imageSigner = images
+		imageCleaner = upload.NewCleaner(pool, images)
+		attachmentCleaner = imageCleaner
+		imageReadHandler = upload.NewReadHandler(upload.New(pool), room.NewAccess(roomQueries), images, cfg.UploadConfig.ViewTTL)
+		imageCancelHandler = upload.NewCancelHandler(pool, upload.NewStorageWriter(images))
+		sender.ConfigureAttachments(chat.NewPgTransactor(pool), images, cfg.UploadConfig.ViewTTL)
+	}
 	wsRouter := ws.NewRouter()
+
+	revocationBus := keyvalue.NewRevocationBus(kvClient, cfg.KeyValueKeyPrefix())
+	revoker := realtime.NewBroadcastRevoker(hub, revocationBus)
 
 	sessionAuth := auth.NewSessionAuthenticator(authQueries, cfg.SessionTouchWindow, cfg.SessionTTL)
 
@@ -142,10 +141,12 @@ func main() {
 		SnapshotProviders: []ws.SnapshotProvider{
 			presenceSvc,
 		},
-		AllowedOrigins: cfg.CORSOrigins,
+		AllowedOrigins:   cfg.CORSOrigins,
+		MaxConnectionAge: cfg.WSMaxConnectionAge,
 		SessionRevalidation: realtime.SessionRevalidation{
 			Revalidator: sessionRevalidator{authenticator: sessionAuth},
-			Revoker:     hub,
+			Revoker:     revoker,
+			TouchWindow: cfg.SessionTouchWindow,
 			Interval:    cfg.SessionRevalidateInterval,
 		},
 	})
@@ -153,7 +154,23 @@ func main() {
 		log.Fatalf("Configuração do websocket inválida: %v", err)
 	}
 	var bgWg sync.WaitGroup
-	bgWg.Add(4)
+	bgWg.Add(7)
+	if imageCleaner != nil {
+		bgWg.Add(1)
+		go func() { defer bgWg.Done(); imageCleaner.Run(rootCtx) }()
+	}
+	go func() {
+		defer bgWg.Done()
+		usersTotalStore.Subscribe(rootCtx, presenceSvc)
+	}()
+	go func() {
+		defer bgWg.Done()
+		presenceSvc.RunTotalRefresh(rootCtx, cfg.UsersTotalCacheTTL)
+	}()
+	go func() {
+		defer bgWg.Done()
+		revocationBus.Subscribe(rootCtx, realtime.NewSessionRevocationReceiver(hub, sessionLiveness{queries: authQueries}))
+	}()
 	go func() {
 		defer bgWg.Done()
 		voice.NewInstanceHeartbeat(voice.InstanceHeartbeatDeps{
@@ -192,12 +209,14 @@ func main() {
 			Username:  session.Username,
 			Role:      session.Role,
 			SessionID: session.ID,
+			ExpiresAt: session.ExpiresAt,
 		}, nil
 	})
 
 	issuer := voice.NewTokenIssuer(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 
 	rateLimiter := httpx.NewRateLimiter(map[string]httpx.RateLimitRule{
+		"/api/attachments/":    {Limit: 120, Window: time.Minute},
 		"/api/login":           {Limit: 10, Window: time.Minute},
 		"/api/register":        {Limit: 5, Window: time.Minute},
 		"/api/logout":          {Limit: 30, Window: time.Minute},
@@ -208,10 +227,21 @@ func main() {
 		"/api/rooms/":          {Limit: 120, Window: time.Minute},
 		"/api/voice/webhook":   {Limit: 120, Window: time.Minute},
 		"/api/presence":        {Limit: 60, Window: time.Minute},
+		"/api/me":              {Limit: 60, Window: time.Minute},
+		"/api/users/":          {Limit: 600, Window: time.Minute, SharedAcrossPaths: true},
 	}, cfg.ClientIPHeader)
 	logClientIPSource(cfg.ClientIPHeader)
 
+	mux.Handle("POST /api/me/avatar", authMw(http.HandlerFunc(avatarHandler.Upload)))
+	mux.Handle("DELETE /api/me/avatar", authMw(http.HandlerFunc(avatarHandler.Remove)))
+	mux.HandleFunc("GET /api/users/{id}/avatar", avatarHandler.Read)
+	mux.Handle("GET /api/users/{id}/profile", authMw(auth.NewProfileReadHandler(authQueries)))
+	mux.Handle("POST /api/uploads", authMw(imageHandler))
+	mux.Handle("DELETE /api/uploads/{id}", authMw(imageCancelHandler))
+	mux.Handle("GET /api/attachments/{id}/url", authMw(imageReadHandler))
+
 	auth.RegisterHandlers(mux, auth.AuthDeps{
+		ProfileNotifier:  profileNotifier,
 		Repo:             authQueries,
 		Transactor:       auth.NewPgTransactor(pool),
 		InviteCode:       cfg.InviteCode,
@@ -219,16 +249,20 @@ func main() {
 		PasswordResetTTL: cfg.PasswordResetTTL,
 		AppURL:           cfg.AppURL,
 		Mailer:           mailer,
-		Revoker:          hub,
+		Revoker:          revoker,
+		UserObserver:     presenceSvc,
 		AuthMW:           authMw,
 	})
 
 	chat.RegisterHandlers(mux, chat.ChatDeps{
-		Repo:       chatQueries,
-		RoomAccess: room.NewAccess(roomQueries),
-		Publisher:  hub,
-		Transactor: chat.NewPgTransactor(pool),
-		AuthMW:     authMw,
+		AttachmentSigner:  imageSigner,
+		AttachmentCleaner: attachmentCleaner,
+		AttachmentTTL:     cfg.UploadConfig.ViewTTL,
+		Repo:              chatQueries,
+		RoomAccess:        room.NewAccess(roomQueries),
+		Publisher:         hub,
+		Transactor:        chat.NewPgTransactor(pool),
+		AuthMW:            authMw,
 	})
 
 	room.RegisterHandlers(mux, room.RoomDeps{
@@ -248,9 +282,11 @@ func main() {
 		},
 	})
 
+	recentLeaves := voice.NewRecentLeaves()
 	voice.RegisterAwayHandlers(wsRouter, voice.AwayHandlerDeps{
 		Enter:      voice.NewEnterAwayService(voiceState, room.NewRoomAuthorizer(roomQueries), hub),
 		Leave:      voice.NewLeaveAwayService(voiceState, hub),
+		LeaveVoice: voice.NewLeaveVoiceService(voiceState, hub, recentLeaves),
 		InstanceID: instanceID,
 	})
 
@@ -263,6 +299,7 @@ func main() {
 		ApiSecret:  cfg.LiveKitAPISecret,
 		State:      voiceState,
 		Publisher:  hub,
+		Leaves:     recentLeaves,
 	})
 	swagger.RegisterHandlers(mux, swagger.HandlerConfig{
 		Enabled:  cfg.SwaggerEnabled,
@@ -321,7 +358,10 @@ func main() {
 		log.Printf("Erro aguardando liberação de ausentes no encerramento: %v", err)
 	}
 
-	bgWg.Wait()
+	if !waitGroupWithTimeout(&bgWg, backgroundShutdownTimeout) {
+		log.Printf("Tarefas em segundo plano não encerraram em %s; finalizando mesmo assim.", backgroundShutdownTimeout)
+		return
+	}
 	log.Println("Processo finalizado com sucesso.")
 }
 
@@ -335,7 +375,16 @@ func validateBootConfig(cfg *config.Config) error {
 	if err := cfg.ValidateSessionRevalidateInterval(); err != nil {
 		return err
 	}
+	if err := cfg.ValidateSessionTTL(); err != nil {
+		return err
+	}
+	if err := cfg.ValidateDurations(); err != nil {
+		return err
+	}
 	if err := cfg.ValidateSwagger(); err != nil {
+		return err
+	}
+	if err := cfg.UploadConfig.Validate(); err != nil {
 		return err
 	}
 	if !cfg.IsProduction() {
@@ -388,24 +437,32 @@ func (s *presenceStats) ListUsers(ctx context.Context) ([]realtime.UserPresence,
 
 	users := make([]realtime.UserPresence, len(rows))
 	for i, r := range rows {
-		users[i] = realtime.UserPresence{UserID: r.ID, Username: r.Username}
+		users[i] = realtime.UserPresence{UserID: r.ID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: profile.AvatarURL(r.ID, r.AvatarKey, r.AvatarVersion), StatusText: r.StatusText}
 	}
 	return users, nil
+}
+
+type sessionLiveness struct {
+	queries *auth.Queries
+}
+
+func (l sessionLiveness) ActiveSessionIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	return l.queries.ListActiveSessionIDs(ctx, ids)
 }
 
 type sessionRevalidator struct {
 	authenticator *auth.SessionAuthenticator
 }
 
-func (r sessionRevalidator) RevalidateSession(ctx context.Context, sessionID uuid.UUID) error {
-	_, err := r.authenticator.AuthenticateSession(ctx, sessionID.String())
+func (r sessionRevalidator) RevalidateSession(ctx context.Context, sessionID uuid.UUID) (time.Time, error) {
+	claims, err := r.authenticator.AuthenticateSession(ctx, sessionID.String())
 	if err == nil {
-		return nil
+		return claims.ExpiresAt, nil
 	}
 	if auth.IsSessionInvalid(err) {
-		return realtime.ErrSessionInvalid(err)
+		return time.Time{}, realtime.ErrSessionInvalid(err)
 	}
-	return err
+	return time.Time{}, err
 }
 
 func logClientIPSource(header string) {

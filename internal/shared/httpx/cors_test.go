@@ -30,7 +30,7 @@ func TestCORS_AllowedOriginActualResponseExposesHeaders(t *testing.T) {
 	want := map[string]string{
 		"Access-Control-Allow-Origin":      corsAllowedOrigin,
 		"Access-Control-Allow-Credentials": "true",
-		"Access-Control-Expose-Headers":    "X-Next-Before",
+		"Access-Control-Expose-Headers":    "X-Next-Before, X-Error-Code",
 	}
 	for header, value := range want {
 		if got := w.Header().Get(header); got != value {

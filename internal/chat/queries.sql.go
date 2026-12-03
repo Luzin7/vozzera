@@ -33,6 +33,37 @@ func (q *Queries) AddReaction(ctx context.Context, arg AddReactionParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const claimAttachment = `-- name: ClaimAttachment :one
+UPDATE attachments SET message_id = $1
+WHERE id = $2 AND owner_id = $3 AND message_id IS NULL
+RETURNING id, object_key, content_type, size_bytes
+`
+
+type ClaimAttachmentParams struct {
+	MessageID pgtype.UUID `json:"message_id"`
+	ID        uuid.UUID   `json:"id"`
+	OwnerID   uuid.UUID   `json:"owner_id"`
+}
+
+type ClaimAttachmentRow struct {
+	ID          uuid.UUID `json:"id"`
+	ObjectKey   string    `json:"object_key"`
+	ContentType string    `json:"content_type"`
+	SizeBytes   int64     `json:"size_bytes"`
+}
+
+func (q *Queries) ClaimAttachment(ctx context.Context, arg ClaimAttachmentParams) (ClaimAttachmentRow, error) {
+	row := q.db.QueryRow(ctx, claimAttachment, arg.MessageID, arg.ID, arg.OwnerID)
+	var i ClaimAttachmentRow
+	err := row.Scan(
+		&i.ID,
+		&i.ObjectKey,
+		&i.ContentType,
+		&i.SizeBytes,
+	)
+	return i, err
+}
+
 const createMessage = `-- name: CreateMessage :one
 INSERT INTO messages (room_id, user_id, content, reply_to_message_id, reply_to_username, reply_to_content)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -116,6 +147,62 @@ func (q *Queries) DeleteMessage(ctx context.Context, arg DeleteMessageParams) (D
 	return i, err
 }
 
+const getMessageAttachments = `-- name: GetMessageAttachments :many
+SELECT id, message_id, object_key, content_type, size_bytes FROM attachments
+WHERE message_id = ANY($1::uuid[]) ORDER BY created_at, id
+`
+
+type GetMessageAttachmentsRow struct {
+	ID          uuid.UUID   `json:"id"`
+	MessageID   pgtype.UUID `json:"message_id"`
+	ObjectKey   string      `json:"object_key"`
+	ContentType string      `json:"content_type"`
+	SizeBytes   int64       `json:"size_bytes"`
+}
+
+func (q *Queries) GetMessageAttachments(ctx context.Context, dollar_1 []uuid.UUID) ([]GetMessageAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, getMessageAttachments, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetMessageAttachmentsRow
+	for rows.Next() {
+		var i GetMessageAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.ObjectKey,
+			&i.ContentType,
+			&i.SizeBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getMessageAuthorProfile = `-- name: GetMessageAuthorProfile :one
+SELECT display_name, avatar_key, avatar_version FROM users WHERE id = $1
+`
+
+type GetMessageAuthorProfileRow struct {
+	DisplayName   string `json:"display_name"`
+	AvatarKey     string `json:"avatar_key"`
+	AvatarVersion int32  `json:"avatar_version"`
+}
+
+func (q *Queries) GetMessageAuthorProfile(ctx context.Context, id uuid.UUID) (GetMessageAuthorProfileRow, error) {
+	row := q.db.QueryRow(ctx, getMessageAuthorProfile, id)
+	var i GetMessageAuthorProfileRow
+	err := row.Scan(&i.DisplayName, &i.AvatarKey, &i.AvatarVersion)
+	return i, err
+}
+
 const getMessagesByRoom = `-- name: GetMessagesByRoom :many
 SELECT
     m.id,
@@ -123,6 +210,9 @@ SELECT
     m.created_at,
     u.id AS user_id,
     u.username,
+    u.display_name,
+    u.avatar_key,
+    u.avatar_version,
     m.reply_to_message_id AS reply_to_id,
     m.reply_to_username,
     m.reply_to_content
@@ -144,6 +234,9 @@ type GetMessagesByRoomRow struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UserID          uuid.UUID          `json:"user_id"`
 	Username        string             `json:"username"`
+	DisplayName     string             `json:"display_name"`
+	AvatarKey       string             `json:"avatar_key"`
+	AvatarVersion   int32              `json:"avatar_version"`
 	ReplyToID       pgtype.UUID        `json:"reply_to_id"`
 	ReplyToUsername pgtype.Text        `json:"reply_to_username"`
 	ReplyToContent  pgtype.Text        `json:"reply_to_content"`
@@ -164,6 +257,9 @@ func (q *Queries) GetMessagesByRoom(ctx context.Context, arg GetMessagesByRoomPa
 			&i.CreatedAt,
 			&i.UserID,
 			&i.Username,
+			&i.DisplayName,
+			&i.AvatarKey,
+			&i.AvatarVersion,
 			&i.ReplyToID,
 			&i.ReplyToUsername,
 			&i.ReplyToContent,
@@ -185,6 +281,9 @@ SELECT
     m.created_at,
     u.id AS user_id,
     u.username,
+    u.display_name,
+    u.avatar_key,
+    u.avatar_version,
     m.reply_to_message_id AS reply_to_id,
     m.reply_to_username,
     m.reply_to_content
@@ -210,6 +309,9 @@ type GetMessagesByRoomBeforeRow struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UserID          uuid.UUID          `json:"user_id"`
 	Username        string             `json:"username"`
+	DisplayName     string             `json:"display_name"`
+	AvatarKey       string             `json:"avatar_key"`
+	AvatarVersion   int32              `json:"avatar_version"`
 	ReplyToID       pgtype.UUID        `json:"reply_to_id"`
 	ReplyToUsername pgtype.Text        `json:"reply_to_username"`
 	ReplyToContent  pgtype.Text        `json:"reply_to_content"`
@@ -235,6 +337,9 @@ func (q *Queries) GetMessagesByRoomBefore(ctx context.Context, arg GetMessagesBy
 			&i.CreatedAt,
 			&i.UserID,
 			&i.Username,
+			&i.DisplayName,
+			&i.AvatarKey,
+			&i.AvatarVersion,
 			&i.ReplyToID,
 			&i.ReplyToUsername,
 			&i.ReplyToContent,

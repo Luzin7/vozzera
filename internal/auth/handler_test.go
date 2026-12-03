@@ -10,15 +10,17 @@ import (
 
 	"github.com/Luzin7/vozzera-backend/internal/shared/httpx"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func newAuthMux(t *testing.T, repo *fakeRepo) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
 	RegisterHandlers(mux, AuthDeps{
-		Repo:       repo,
-		SessionTTL: time.Hour,
-		Revoker:    &revokeRecorder{},
+		Repo:         repo,
+		SessionTTL:   time.Hour,
+		Revoker:      &revokeRecorder{},
+		UserObserver: &userObserverRecorder{},
 		AuthMW: httpx.Auth(func(context.Context, string) (httpx.UserClaims, error) {
 			return httpx.UserClaims{UserID: uuid.New(), SessionID: uuid.New()}, nil
 		}),
@@ -77,5 +79,51 @@ func TestHandleLogout_ExpiresBothCookieVariants(t *testing.T) {
 	}
 	if !cookies[1].Partitioned || cookies[1].MaxAge >= 0 {
 		t.Errorf("segundo cookie deveria apagar a versão particionada: %v", cookies[1])
+	}
+}
+
+func patchMeBody(t *testing.T, repo *fakeRepo, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPatch, "/api/me", strings.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: httpx.SessionCookieName, Value: "x"})
+	w := httptest.NewRecorder()
+	newAuthMux(t, repo).ServeHTTP(w, req)
+	return w
+}
+
+func TestHandleUpdateMe_UpdatesProfileFields(t *testing.T) {
+	repo := newFakeRepo()
+	repo.updateProfile = func(_ context.Context, p UpdateProfileParams) (UpdateProfileRow, error) {
+		return UpdateProfileRow{DisplayName: p.DisplayName.String, Bio: p.Bio.String}, nil
+	}
+	w := patchMeBody(t, repo, `{"display_name":"Ana","bio":"oi"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"Ana"`) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleUpdateMe_UpdatesEmail(t *testing.T) {
+	repo := newFakeRepo()
+	repo.getUserByEmail = func(context.Context, string) (GetUserByEmailRow, error) {
+		return GetUserByEmailRow{}, pgx.ErrNoRows
+	}
+	repo.updateUserEmail = func(context.Context, UpdateUserEmailParams) error { return nil }
+	w := patchMeBody(t, repo, `{"email":"ana@example.com"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ana@example.com") {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleUpdateMe_RejectsEmailMixedWithProfile(t *testing.T) {
+	w := patchMeBody(t, newFakeRepo(), `{"email":"ana@example.com","bio":"oi"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d", w.Code)
+	}
+}
+
+func TestHandleUpdateMe_RejectsMalformedJSON(t *testing.T) {
+	w := patchMeBody(t, newFakeRepo(), `{"bio":`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d", w.Code)
 	}
 }

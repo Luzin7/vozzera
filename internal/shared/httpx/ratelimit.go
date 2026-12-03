@@ -13,8 +13,9 @@ import (
 )
 
 type RateLimitRule struct {
-	Limit  int
-	Window time.Duration
+	Limit             int
+	Window            time.Duration
+	SharedAcrossPaths bool
 }
 
 type rateBucket struct {
@@ -72,13 +73,16 @@ func (rl *RateLimiter) janitor() {
 
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rule, ok := rl.ruleFor(r.URL.Path)
+		rule, prefix, ok := rl.ruleFor(r.URL.Path)
 		if !ok {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		key := rl.clientIP(r) + r.URL.Path
+		if rule.SharedAcrossPaths {
+			key = rl.clientIP(r) + prefix
+		}
 
 		rl.mu.Lock()
 		bucket, exists := rl.buckets[key]
@@ -106,13 +110,13 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func (rl *RateLimiter) ruleFor(path string) (RateLimitRule, bool) {
+func (rl *RateLimiter) ruleFor(path string) (RateLimitRule, string, bool) {
 	for _, rr := range rl.rules {
 		if strings.HasPrefix(path, rr.prefix) {
-			return rr.rule, true
+			return rr.rule, rr.prefix, true
 		}
 	}
-	return RateLimitRule{}, false
+	return RateLimitRule{}, "", false
 }
 
 func (rl *RateLimiter) clientIP(r *http.Request) string {

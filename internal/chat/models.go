@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Attachment struct {
+	ID          uuid.UUID   `json:"id"`
+	OwnerID     uuid.UUID   `json:"owner_id"`
+	ObjectKey   string      `json:"object_key"`
+	ContentType string      `json:"content_type"`
+	SizeBytes   int64       `json:"size_bytes"`
+	MessageID   pgtype.UUID `json:"message_id"`
+	CreatedAt   time.Time   `json:"created_at"`
+}
+
 type Message struct {
 	ID               uuid.UUID          `json:"id"`
 	RoomID           uuid.UUID          `json:"room_id"`
@@ -57,10 +67,15 @@ type Session struct {
 }
 
 type User struct {
-	ID           uuid.UUID          `json:"id"`
-	Username     string             `json:"username"`
-	PasswordHash string             `json:"password_hash"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	Role         string             `json:"role"`
-	Email        string             `json:"email"`
+	ID            uuid.UUID          `json:"id"`
+	Username      string             `json:"username"`
+	PasswordHash  string             `json:"password_hash"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	Role          string             `json:"role"`
+	Email         string             `json:"email"`
+	DisplayName   string             `json:"display_name"`
+	Bio           string             `json:"bio"`
+	StatusText    string             `json:"status_text"`
+	AvatarKey     string             `json:"avatar_key"`
+	AvatarVersion int32              `json:"avatar_version"`
 }

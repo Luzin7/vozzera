@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -19,17 +20,25 @@ type GetMessagesInput struct {
 }
 
 type GetMessagesOutput struct {
-	Messages   []GetMessagesByRoomRow
-	Reactions  map[uuid.UUID][]ReactionSummary
-	NextBefore string
+	Messages    []GetMessagesByRoomRow
+	Reactions   map[uuid.UUID][]ReactionSummary
+	NextBefore  string
+	Attachments map[uuid.UUID][]AttachmentPayload
 }
 
 type GetMessagesService struct {
-	repo Repository
+	repo   Repository
+	signer AttachmentSigner
+	ttl    time.Duration
 }
 
 func NewGetMessagesService(repo Repository) *GetMessagesService {
 	return &GetMessagesService{repo: repo}
+}
+
+func (s *GetMessagesService) ConfigureAttachments(signer AttachmentSigner, ttl time.Duration) {
+	s.signer = signer
+	s.ttl = ttl
 }
 
 func (s *GetMessagesService) Execute(ctx context.Context, in GetMessagesInput) (GetMessagesOutput, error) {
@@ -71,7 +80,11 @@ func (s *GetMessagesService) Execute(ctx context.Context, in GetMessagesInput) (
 		return GetMessagesOutput{}, ErrGetMessages(err)
 	}
 
-	return GetMessagesOutput{Messages: messages, Reactions: reactions, NextBefore: nextBefore}, nil
+	attachments, err := s.fetchAttachments(ctx, messages)
+	if err != nil {
+		return GetMessagesOutput{}, ErrGetMessages(err)
+	}
+	return GetMessagesOutput{Messages: messages, Reactions: reactions, NextBefore: nextBefore, Attachments: attachments}, nil
 }
 
 func (s *GetMessagesService) fetchReactions(ctx context.Context, messages []GetMessagesByRoomRow) (map[uuid.UUID][]ReactionSummary, error) {
@@ -128,4 +141,32 @@ func clampMessagesLimit(limit int) int {
 		return defaultMessagesLimit
 	}
 	return min(limit, maxMessagesLimit)
+}
+
+func (s *GetMessagesService) fetchAttachments(ctx context.Context, messages []GetMessagesByRoomRow) (map[uuid.UUID][]AttachmentPayload, error) {
+	result := map[uuid.UUID][]AttachmentPayload{}
+	if s.signer == nil || len(messages) == 0 {
+		return result, nil
+	}
+	repo, ok := s.repo.(AttachmentRepository)
+	if !ok {
+		return nil, ErrAttachmentInvalid
+	}
+	ids := make([]uuid.UUID, 0, len(messages))
+	for _, message := range messages {
+		ids = append(ids, message.ID)
+	}
+	rows, err := repo.GetMessageAttachments(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		signed, err := s.signer.PresignGet(ctx, row.ObjectKey, s.ttl)
+		if err != nil {
+			return nil, err
+		}
+		messageID := uuid.UUID(row.MessageID.Bytes)
+		result[messageID] = append(result[messageID], AttachmentPayload{ID: row.ID, ContentType: row.ContentType, SizeBytes: row.SizeBytes, URL: signed.URL, URLExpiresAt: signed.ExpiresAt})
+	}
+	return result, nil
 }
