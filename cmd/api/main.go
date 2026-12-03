@@ -347,7 +347,10 @@ func main() {
 		log.Printf("Erro aguardando liberação de ausentes no encerramento: %v", err)
 	}
 
-	bgWg.Wait()
+	if !waitGroupWithTimeout(&bgWg, backgroundShutdownTimeout) {
+		log.Printf("Tarefas em segundo plano não encerraram em %s; finalizando mesmo assim.", backgroundShutdownTimeout)
+		return
+	}
 	log.Println("Processo finalizado com sucesso.")
 }
 
