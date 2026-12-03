@@ -19,6 +19,8 @@ type MessagePayload struct {
 	RoomID      uuid.UUID           `json:"room_id"`
 	UserID      uuid.UUID           `json:"user_id"`
 	Username    string              `json:"username"`
+	DisplayName string              `json:"display_name"`
+	AvatarURL   string              `json:"avatar_url"`
 	Content     string              `json:"content"`
 	CreatedAt   time.Time           `json:"created_at"`
 	ReplyTo     *ReplyToPayload     `json:"reply_to"`

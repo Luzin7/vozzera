@@ -7,6 +7,7 @@ import (
 )
 
 type Repository interface {
+	ProfileWriter
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	GetUserByUsername(ctx context.Context, username string) (GetUserByUsernameRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)

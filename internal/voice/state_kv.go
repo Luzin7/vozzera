@@ -71,8 +71,9 @@ func loadScripts() kvScripts {
 }
 
 type kvParticipant struct {
-	UserID   string `json:"user_id"`
-	Username string `json:"username"`
+	UserID    string `json:"user_id"`
+	Username  string `json:"username"`
+	Streaming bool   `json:"streaming,omitempty"`
 }
 
 type kvAwayEntry struct {
@@ -144,7 +145,7 @@ func (s *kvVoiceRoomState) run(ctx context.Context, script *redis.Script, keys [
 
 func (s *kvVoiceRoomState) Join(ctx context.Context, in JoinInput) (JoinResult, error) {
 	roomID, p, at := in.RoomID, in.Participant, in.At
-	value, err := json.Marshal(kvParticipant{UserID: p.UserID, Username: p.Username})
+	value, err := json.Marshal(kvParticipant{UserID: p.UserID, Username: p.Username, Streaming: p.Streaming})
 	if err != nil {
 		return JoinResult{}, err
 	}
@@ -339,7 +340,7 @@ func (s *kvVoiceRoomState) HydrateRoom(ctx context.Context, in RoomHydration) (H
 	args := make([]any, 0, len(in.Participants)*2+6)
 	args = append(args, sessionMillis, origin, in.ExpectedRevision, preserveEmpty, in.RoomID.String(), roomStateTTLSeconds())
 	for _, p := range in.Participants {
-		value, err := json.Marshal(kvParticipant{UserID: p.UserID, Username: p.Username})
+		value, err := json.Marshal(kvParticipant{UserID: p.UserID, Username: p.Username, Streaming: p.Streaming})
 		if err != nil {
 			return HydrateResult{}, err
 		}
@@ -626,7 +627,7 @@ func participantsFromMap(fields map[string]string) ([]Participant, error) {
 		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 			return nil, err
 		}
-		participants = append(participants, Participant{SID: sid, UserID: stored.UserID, Username: stored.Username})
+		participants = append(participants, Participant{SID: sid, UserID: stored.UserID, Username: stored.Username, Streaming: stored.Streaming})
 	}
 	sort.Slice(participants, func(i, j int) bool { return participants[i].SID < participants[j].SID })
 	return participants, nil

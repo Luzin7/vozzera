@@ -55,6 +55,25 @@ func TestKVVoiceRoomState_Contract(t *testing.T) {
 	})
 }
 
+func TestKVVoiceRoomState_PreservesStreamingThroughHydration(t *testing.T) {
+	client := newKVTestClient(t)
+	prefix, roomID := "vz:test-"+uuid.NewString(), uuid.New()
+	t.Cleanup(func() { removeKeysWithPrefix(t, client, prefix) })
+	state := NewKVVoiceRoomState(client, prefix)
+	participant := newParticipant()
+	mustJoin(t, state, roomID, participant, at(0))
+	participant.Streaming = true
+	revision := mustPresenceRevision(t, state, roomID)
+	result, err := state.HydrateRoom(context.Background(), RoomHydration{RoomID: roomID, Participants: []Participant{participant}, ExpectedRevision: revision})
+	if err != nil || !result.Written {
+		t.Fatalf("hidratação: result=%+v err=%v", result, err)
+	}
+	got := mustSnapshot(t, state, roomID).Participants
+	if len(got) != 1 || !got[0].Streaming {
+		t.Fatalf("transmissão perdida: %+v", got)
+	}
+}
+
 func TestKVVoiceRoomState_JoinAndLeaveSetRoomKeysTTL(t *testing.T) {
 	client := newKVTestClient(t)
 	prefix, roomID, caller, other := "vz:test-"+uuid.NewString(), uuid.New(), uuid.New(), uuid.New()

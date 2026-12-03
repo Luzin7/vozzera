@@ -214,3 +214,42 @@ func TestEdgeMiddleware_TooManyRequestsCarriesCORS(t *testing.T) {
 		t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, testOrigin)
 	}
 }
+
+func pathRequest(method, path, clientIP string) *http.Request {
+	r := httptest.NewRequest(method, path, nil)
+	r.RemoteAddr = "10.0.0.1:4321"
+	r.Header.Set("CF-Connecting-IP", clientIP)
+	return r
+}
+
+func TestRateLimiter_MeRuleLimitsPatchAndAvatarDelete(t *testing.T) {
+	h := NewRateLimiter(map[string]RateLimitRule{
+		"/api/me": {Limit: 1, Window: time.Minute},
+	}, "CF-Connecting-IP").Middleware(okHandler())
+
+	for _, req := range []struct{ method, path string }{
+		{http.MethodPatch, "/api/me"},
+		{http.MethodDelete, "/api/me/avatar"},
+	} {
+		first := serve(h, pathRequest(req.method, req.path, "203.0.113.1"))
+		again := serve(h, pathRequest(req.method, req.path, "203.0.113.1"))
+		if first.Code != http.StatusOK || again.Code != http.StatusTooManyRequests {
+			t.Errorf("%s %s = %d e %d, want 200 e 429", req.method, req.path, first.Code, again.Code)
+		}
+	}
+}
+
+func TestRateLimiter_SharedRuleCountsDistinctPathsPerClient(t *testing.T) {
+	h := NewRateLimiter(map[string]RateLimitRule{
+		"/api/users/": {Limit: 2, Window: time.Minute, SharedAcrossPaths: true},
+	}, "CF-Connecting-IP").Middleware(okHandler())
+
+	serve(h, pathRequest(http.MethodGet, "/api/users/a/avatar", "203.0.113.1"))
+	serve(h, pathRequest(http.MethodGet, "/api/users/b/avatar", "203.0.113.1"))
+	blocked := serve(h, pathRequest(http.MethodGet, "/api/users/c/avatar", "203.0.113.1"))
+	other := serve(h, pathRequest(http.MethodGet, "/api/users/c/avatar", "203.0.113.2"))
+
+	if blocked.Code != http.StatusTooManyRequests || other.Code != http.StatusOK {
+		t.Errorf("códigos = %d e %d, want 429 e 200", blocked.Code, other.Code)
+	}
+}

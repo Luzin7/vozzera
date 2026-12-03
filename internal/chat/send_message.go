@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -61,6 +62,11 @@ func (s *SendMessageService) Execute(ctx context.Context, in SendMessageInput) (
 		return SendMessageOutput{}, err
 	}
 
+	author, err := s.authorProfile(ctx, in.UserID)
+	if err != nil {
+		return SendMessageOutput{}, err
+	}
+
 	replyTo, err := s.resolveReplyTo(ctx, in)
 	if err != nil {
 		return SendMessageOutput{}, err
@@ -88,6 +94,8 @@ func (s *SendMessageService) Execute(ctx context.Context, in SendMessageInput) (
 		RoomID:      msg.RoomID,
 		UserID:      in.UserID,
 		Username:    in.Username,
+		DisplayName: author.DisplayName,
+		AvatarURL:   profile.AvatarURL(in.UserID, author.AvatarKey, author.AvatarVersion),
 		Content:     msg.Content.String,
 		CreatedAt:   msg.CreatedAt.Time,
 		ReplyTo:     replyTo,
@@ -166,4 +174,16 @@ func (s *SendMessageService) persistMessage(ctx context.Context, ids []uuid.UUID
 		return ErrAttachmentInvalid
 	}
 	return s.transactor.WithinTx(ctx, TxLimits{LockTimeout: 2 * time.Second, StatementTimeout: 5 * time.Second}, create)
+}
+
+type AuthorProfileReader interface {
+	GetMessageAuthorProfile(context.Context, uuid.UUID) (GetMessageAuthorProfileRow, error)
+}
+
+func (s *SendMessageService) authorProfile(ctx context.Context, userID uuid.UUID) (GetMessageAuthorProfileRow, error) {
+	reader, ok := s.repo.(AuthorProfileReader)
+	if !ok {
+		return GetMessageAuthorProfileRow{}, nil
+	}
+	return reader.GetMessageAuthorProfile(ctx, userID)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -13,10 +14,14 @@ type MeInput struct {
 }
 
 type MeOutput struct {
-	ID       uuid.UUID
-	Username string
-	Role     string
-	Email    string
+	ID          uuid.UUID
+	Username    string
+	Role        string
+	Email       string
+	DisplayName string
+	Bio         string
+	StatusText  string
+	AvatarURL   string
 }
 
 type MeService struct {
@@ -36,5 +41,6 @@ func (s *MeService) Execute(ctx context.Context, in MeInput) (MeOutput, error) {
 		return MeOutput{}, ErrGetUser(err)
 	}
 
-	return MeOutput{ID: user.ID, Username: user.Username, Role: user.Role, Email: user.Email}, nil
+	avatarURL := profile.AvatarURL(user.ID, user.AvatarKey, user.AvatarVersion)
+	return MeOutput{ID: user.ID, Username: user.Username, Role: user.Role, Email: user.Email, DisplayName: user.DisplayName, Bio: user.Bio, StatusText: user.StatusText, AvatarURL: avatarURL}, nil
 }

@@ -10,9 +10,10 @@ import (
 const sweepMaxEntries = 500
 
 type Participant struct {
-	SID      string `json:"sid"`
-	UserID   string `json:"user_id"`
-	Username string `json:"username"`
+	SID       string `json:"sid"`
+	UserID    string `json:"user_id"`
+	Username  string `json:"username"`
+	Streaming bool   `json:"streaming,omitempty"`
 }
 
 type AwayOwner struct {

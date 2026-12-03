@@ -21,6 +21,7 @@ type WebhookHandler struct {
 	publisher   realtime.Publisher
 	events      *awayEvents
 	leaves      *RecentLeaves
+	lister      RoomLister
 }
 
 func NewWebhookHandler(apiKey, apiSecret string, state VoiceRoomState, publisher realtime.Publisher, leaves *RecentLeaves) *WebhookHandler {
@@ -37,11 +38,18 @@ func NewWebhookHandler(apiKey, apiSecret string, state VoiceRoomState, publisher
 }
 
 func participantFromEvent(p *livekit.ParticipantInfo) Participant {
-	return Participant{
+	participant := Participant{
 		SID:      p.GetSid(),
 		UserID:   p.GetIdentity(),
 		Username: p.GetName(),
 	}
+	for _, track := range p.GetTracks() {
+		if track.GetSource() == livekit.TrackSource_SCREEN_SHARE {
+			participant.Streaming = true
+			break
+		}
+	}
+	return participant
 }
 
 func (h *WebhookHandler) Handle(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +97,11 @@ func (h *WebhookHandler) dispatch(ctx context.Context, roomID uuid.UUID, event *
 		return h.handleLeft(ctx, roomID, event)
 	case webhook.EventRoomFinished:
 		return h.handleFinished(ctx, roomID)
+	case webhook.EventTrackPublished, webhook.EventTrackUnpublished:
+		if event.GetTrack().GetSource() != livekit.TrackSource_SCREEN_SHARE || h.lister == nil {
+			return nil
+		}
+		return h.reconcileShare(ctx, roomID, event.GetRoom())
 	default:
 		return nil
 	}
