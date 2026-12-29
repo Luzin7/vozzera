@@ -3,18 +3,20 @@ package voice
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/google/uuid"
 )
 
 type SweepAwayService struct {
-	state  VoiceRoomState
-	events *awayEvents
+	state   VoiceRoomState
+	events  *awayEvents
+	tracker Tracker
 }
 
-func NewSweepAwayService(state VoiceRoomState, publisher realtime.Publisher) *SweepAwayService {
-	return &SweepAwayService{state: state, events: newAwayEvents(state, publisher)}
+func NewSweepAwayService(state VoiceRoomState, publisher realtime.Publisher, tracker Tracker) *SweepAwayService {
+	return &SweepAwayService{state: state, events: newAwayEvents(state, publisher), tracker: tracker}
 }
 
 func (s *SweepAwayService) Execute(ctx context.Context) error {
@@ -28,6 +30,7 @@ func (s *SweepAwayService) Execute(ctx context.Context) error {
 	var rooms []uuid.UUID
 	for _, entry := range removed {
 		logAwayCleared(entry, "swept")
+		logTrackingFailure("away_ended", entry.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: entry.RoomID, UserID: entry.UserID, At: time.Now().UTC()}))
 		if _, seen := byRoom[entry.RoomID]; !seen {
 			rooms = append(rooms, entry.RoomID)
 		}

@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/google/uuid"
@@ -13,12 +14,13 @@ type LeaveAwayInput struct {
 }
 
 type LeaveAwayService struct {
-	state  VoiceRoomState
-	events *awayEvents
+	state   VoiceRoomState
+	events  *awayEvents
+	tracker Tracker
 }
 
-func NewLeaveAwayService(state VoiceRoomState, publisher realtime.Publisher) *LeaveAwayService {
-	return &LeaveAwayService{state: state, events: newAwayEvents(state, publisher)}
+func NewLeaveAwayService(state VoiceRoomState, publisher realtime.Publisher, tracker Tracker) *LeaveAwayService {
+	return &LeaveAwayService{state: state, events: newAwayEvents(state, publisher), tracker: tracker}
 }
 
 func (s *LeaveAwayService) Execute(ctx context.Context, in LeaveAwayInput) error {
@@ -32,6 +34,7 @@ func (s *LeaveAwayService) Execute(ctx context.Context, in LeaveAwayInput) error
 	}
 
 	logAwayCleared(*removed, "returned")
+	logTrackingFailure("away_ended", removed.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: removed.RoomID, UserID: removed.UserID, At: time.Now().UTC()}))
 	if err := s.events.publishCurrentAwayList(ctx, removed.RoomID); err != nil {
 		return ErrVoiceStateUnavailable(err)
 	}

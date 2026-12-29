@@ -25,7 +25,7 @@ func (r *recordingVoiceLeaver) Execute(_ context.Context, in LeaveVoiceInput) er
 func newLeaveVoiceFixture(state VoiceRoomState) (*LeaveVoiceService, *RecentLeaves, *lockedPublisher) {
 	publisher := &lockedPublisher{}
 	leaves := NewRecentLeaves()
-	return NewLeaveVoiceService(state, publisher, leaves), leaves, publisher
+	return NewLeaveVoiceService(state, publisher, leaves, &fakeVoiceTracker{}), leaves, publisher
 }
 
 func leaveVoiceInput(roomID, userID uuid.UUID, sid string) LeaveVoiceInput {
@@ -53,7 +53,7 @@ func TestLeaveVoiceService_RemoveSoOProprioParticipanteEPublicaUmaVez(t *testing
 func TestLeaveVoiceService_WebhookDeSaidaDepoisNaoRepublica(t *testing.T) {
 	state := newTestState()
 	service, leaves, publisher := newLeaveVoiceFixture(state)
-	handler := NewWebhookHandler(webhookKey, webhookSecret, state, publisher, leaves)
+	handler := NewWebhookHandler(webhookKey, webhookSecret, state, publisher, leaves, &fakeVoiceTracker{})
 	roomID, alice := uuid.New(), uuid.New()
 	mustJoin(t, state, roomID, participantOf(alice, "sid-a"), at(0))
 	mustJoin(t, state, roomID, participantOf(uuid.New(), "sid-b"), at(0))

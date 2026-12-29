@@ -35,6 +35,7 @@ type MeResponse struct {
 	Bio         string `json:"bio"`
 	StatusText  string `json:"status_text"`
 	AvatarURL   string `json:"avatar_url"`
+	Timezone    string `json:"timezone"`
 }
 
 func MePresenter(out MeOutput) MeResponse {
@@ -47,6 +48,7 @@ func MePresenter(out MeOutput) MeResponse {
 		Bio:         out.Bio,
 		StatusText:  out.StatusText,
 		AvatarURL:   out.AvatarURL,
+		Timezone:    out.Timezone,
 	}
 }
 

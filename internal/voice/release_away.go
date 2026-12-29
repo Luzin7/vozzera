@@ -15,12 +15,13 @@ type ReleaseAwayInput struct {
 }
 
 type ReleaseAwayService struct {
-	state  VoiceRoomState
-	events *awayEvents
+	state   VoiceRoomState
+	events  *awayEvents
+	tracker Tracker
 }
 
-func NewReleaseAwayService(state VoiceRoomState, publisher realtime.Publisher) *ReleaseAwayService {
-	return &ReleaseAwayService{state: state, events: newAwayEvents(state, publisher)}
+func NewReleaseAwayService(state VoiceRoomState, publisher realtime.Publisher, tracker Tracker) *ReleaseAwayService {
+	return &ReleaseAwayService{state: state, events: newAwayEvents(state, publisher), tracker: tracker}
 }
 
 func (s *ReleaseAwayService) Execute(ctx context.Context, in ReleaseAwayInput) error {
@@ -34,6 +35,7 @@ func (s *ReleaseAwayService) Execute(ctx context.Context, in ReleaseAwayInput) e
 	}
 
 	logAwayCleared(*removed, "connection_closed")
+	logTrackingFailure("away_ended", removed.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: removed.RoomID, UserID: removed.UserID, At: time.Now().UTC()}))
 	if err := s.events.publishCurrentAwayList(ctx, removed.RoomID); err != nil {
 		return ErrVoiceStateUnavailable(err)
 	}

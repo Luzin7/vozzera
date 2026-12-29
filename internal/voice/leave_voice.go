@@ -19,22 +19,24 @@ type LeaveVoiceInput struct {
 }
 
 type LeaveVoiceService struct {
-	state  VoiceRoomState
-	events *awayEvents
-	leaves *RecentLeaves
-	now    func() time.Time
+	state   VoiceRoomState
+	events  *awayEvents
+	leaves  *RecentLeaves
+	now     func() time.Time
+	tracker Tracker
 
 	mu        sync.Mutex
 	lastBySID map[string]time.Time
 }
 
-func NewLeaveVoiceService(state VoiceRoomState, publisher realtime.Publisher, leaves *RecentLeaves) *LeaveVoiceService {
+func NewLeaveVoiceService(state VoiceRoomState, publisher realtime.Publisher, leaves *RecentLeaves, tracker Tracker) *LeaveVoiceService {
 	return &LeaveVoiceService{
 		state:     state,
 		events:    newAwayEvents(state, publisher),
 		leaves:    leaves,
 		now:       time.Now,
 		lastBySID: make(map[string]time.Time),
+		tracker:   tracker,
 	}
 }
 
@@ -75,6 +77,11 @@ func (s *LeaveVoiceService) leave(ctx context.Context, in LeaveVoiceInput, sid s
 	}
 
 	s.leaves.Record(sid)
+	logTrackingFailure("leave_voice", in.RoomID, "", s.tracker.OnParticipantLeft(ctx, TrackLeftEvent{
+		RoomID:         in.RoomID,
+		ParticipantSID: sid,
+		At:             startedAt.UTC(),
+	}))
 
 	s.events.publishPresence(ctx, in.RoomID, realtime.PresenceLeft, result.Participants)
 	s.events.publishSession(ctx, in.RoomID, result.SessionStartedAt)

@@ -115,6 +115,33 @@ func TestRegisterService_Execute_Success(t *testing.T) {
 	if observer.created != 1 {
 		t.Errorf("created = %d, want 1", observer.created)
 	}
+	if got.Timezone != "UTC" {
+		t.Errorf("timezone padrão = %q, want UTC", got.Timezone)
+	}
+}
+
+func TestRegisterService_Execute_TimezoneValidation(t *testing.T) {
+	repo := newFakeRepo()
+	var got CreateUserParams
+	repo.createUser = func(ctx context.Context, arg CreateUserParams) (CreateUserRow, error) {
+		got = arg
+		return CreateUserRow{ID: uuid.New(), Username: arg.Username, Timezone: arg.Timezone}, nil
+	}
+	svc := NewRegisterService(repo, "invite", &userObserverRecorder{})
+
+	if _, err := svc.Execute(context.Background(), RegisterInput{
+		Username: "luand", Password: "secret123", Email: "luan@example.com", InviteCode: "invite", Timezone: "Europe/Lisbon",
+	}); err != nil {
+		t.Fatalf("Execute() erro inesperado: %v", err)
+	}
+	if got.Timezone != "Europe/Lisbon" {
+		t.Errorf("timezone = %q, want Europe/Lisbon", got.Timezone)
+	}
+
+	_, err := svc.Execute(context.Background(), RegisterInput{
+		Username: "luand", Password: "secret123", Email: "luan@example.com", InviteCode: "invite", Timezone: "Local",
+	})
+	assertStatus(t, err, http.StatusBadRequest)
 }
 
 func TestRegisterService_Execute_CreateUserFailure(t *testing.T) {

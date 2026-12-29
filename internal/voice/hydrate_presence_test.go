@@ -41,7 +41,7 @@ func (f *fakeRoomLister) ListParticipants(ctx context.Context, roomName string) 
 }
 
 func newHydrateService(lister RoomLister, state VoiceRoomState, publisher realtime.Publisher) *HydratePresenceService {
-	return NewHydratePresenceService(lister, state, publisher)
+	return NewHydratePresenceService(lister, state, publisher, &fakeVoiceTracker{})
 }
 
 func TestHydratePresenceService_PreencheSalasEPublicaSnapshot(t *testing.T) {

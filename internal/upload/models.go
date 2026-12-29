@@ -11,6 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type ActivityDaily struct {
+	DayUtc   pgtype.Date `json:"day_utc"`
+	UserID   uuid.UUID   `json:"user_id"`
+	ServerID uuid.UUID   `json:"server_id"`
+	RoomID   uuid.UUID   `json:"room_id"`
+	Metric   string      `json:"metric"`
+	Value    int64       `json:"value"`
+}
+
 type Attachment struct {
 	ID          uuid.UUID   `json:"id"`
 	OwnerID     uuid.UUID   `json:"owner_id"`
@@ -78,4 +87,44 @@ type User struct {
 	StatusText    string             `json:"status_text"`
 	AvatarKey     string             `json:"avatar_key"`
 	AvatarVersion int32              `json:"avatar_version"`
+	Timezone      string             `json:"timezone"`
+}
+
+type VoiceCopresenceDaily struct {
+	DayUtc         pgtype.Date `json:"day_utc"`
+	UserAID        uuid.UUID   `json:"user_a_id"`
+	UserBID        uuid.UUID   `json:"user_b_id"`
+	OverlapSeconds int32       `json:"overlap_seconds"`
+}
+
+type VoiceParticipationSession struct {
+	ID                    uuid.UUID          `json:"id"`
+	LivekitParticipantSid string             `json:"livekit_participant_sid"`
+	LivekitRoomSid        pgtype.Text        `json:"livekit_room_sid"`
+	ServerID              pgtype.UUID        `json:"server_id"`
+	RoomID                pgtype.UUID        `json:"room_id"`
+	DmConversationID      pgtype.UUID        `json:"dm_conversation_id"`
+	UserID                uuid.UUID          `json:"user_id"`
+	JoinedAt              time.Time          `json:"joined_at"`
+	LeftAt                pgtype.Timestamptz `json:"left_at"`
+	DurationSeconds       pgtype.Int4        `json:"duration_seconds"`
+	AwaySeconds           int32              `json:"away_seconds"`
+	ScreenShareSeconds    int32              `json:"screen_share_seconds"`
+	CameraSeconds         int32              `json:"camera_seconds"`
+	MutedSeconds          int32              `json:"muted_seconds"`
+	ClientPlatform        string             `json:"client_platform"`
+	OpenSource            string             `json:"open_source"`
+	CloseSource           pgtype.Text        `json:"close_source"`
+}
+
+type VoiceRoomSession struct {
+	LivekitRoomSid   string             `json:"livekit_room_sid"`
+	ServerID         pgtype.UUID        `json:"server_id"`
+	RoomID           pgtype.UUID        `json:"room_id"`
+	DmConversationID pgtype.UUID        `json:"dm_conversation_id"`
+	StartedAt        time.Time          `json:"started_at"`
+	EndedAt          pgtype.Timestamptz `json:"ended_at"`
+	DurationSeconds  pgtype.Int4        `json:"duration_seconds"`
+	PeakParticipants int32              `json:"peak_participants"`
+	CloseReason      pgtype.Text        `json:"close_reason"`
 }
