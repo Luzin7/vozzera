@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -10,9 +11,9 @@ const (
 	voiceWebhookPath        = "/api/voice/webhook"
 )
 
-func CrossSiteGuard(next http.Handler) http.Handler {
+func CrossSiteGuard(next http.Handler, allowedOrigins []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isBlockedCrossSiteRequest(r) {
+		if !isBlockedCrossSiteRequest(r, allowedOrigins) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -20,14 +21,25 @@ func CrossSiteGuard(next http.Handler) http.Handler {
 	})
 }
 
-func isBlockedCrossSiteRequest(r *http.Request) bool {
+func isBlockedCrossSiteRequest(r *http.Request, allowedOrigins []string) bool {
 	if !isMutatingMethod(r.Method) {
 		return false
 	}
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		return false
 	}
-	return !isVoiceWebhook(r)
+	if isVoiceWebhook(r) {
+		return false
+	}
+	return !isAllowlistedOrigin(r, allowedOrigins)
+}
+
+func isAllowlistedOrigin(r *http.Request, allowedOrigins []string) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	return slices.Contains(allowedOrigins, origin)
 }
 
 func isMutatingMethod(method string) bool {

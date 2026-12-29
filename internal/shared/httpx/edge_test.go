@@ -17,7 +17,49 @@ func recordingHandler() (http.Handler, *bool) {
 func crossSiteLoginRequest(clientIP string) *http.Request {
 	r := loginRequest(http.MethodPost, clientIP)
 	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	r.Header.Del("Origin")
 	return r
+}
+
+func allowlistedOriginLoginRequest(clientIP string) *http.Request {
+	r := loginRequest(http.MethodPost, clientIP)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	return r
+}
+
+func TestEdgeMiddleware_AllowlistedOriginCrossSiteLoginReachesHandler(t *testing.T) {
+	h, called := recordingHandler()
+	edge := EdgeMiddleware(h, []string{testOrigin}, oneLoginPerMinute("CF-Connecting-IP"))
+
+	w := serve(edge, allowlistedOriginLoginRequest("203.0.113.1"))
+
+	if w.Code != http.StatusOK || !*called {
+		t.Fatalf("código = %d, handler chamado = %v, want 200 e true", w.Code, *called)
+	}
+}
+
+func TestEdgeMiddleware_MissingOriginCrossSiteLoginRejected(t *testing.T) {
+	h, called := recordingHandler()
+	edge := EdgeMiddleware(h, []string{testOrigin}, oneLoginPerMinute("CF-Connecting-IP"))
+
+	w := serve(edge, crossSiteLoginRequest("203.0.113.1"))
+
+	if w.Code != http.StatusForbidden || *called {
+		t.Fatalf("código = %d, handler chamado = %v, want 403 e false", w.Code, *called)
+	}
+}
+
+func TestEdgeMiddleware_UnlistedOriginCrossSiteLoginRejected(t *testing.T) {
+	h, called := recordingHandler()
+	edge := EdgeMiddleware(h, []string{testOrigin}, oneLoginPerMinute("CF-Connecting-IP"))
+
+	r := allowlistedOriginLoginRequest("203.0.113.1")
+	r.Header.Set("Origin", "https://evil.example")
+	w := serve(edge, r)
+
+	if w.Code != http.StatusForbidden || *called {
+		t.Fatalf("código = %d, handler chamado = %v, want 403 e false", w.Code, *called)
+	}
 }
 
 func TestEdgeMiddleware_CrossSiteRejectionPrecedesJSONGuard(t *testing.T) {
