@@ -7,9 +7,11 @@ RUN go mod download
 
 COPY . .
 
+ARG BUILD_SHA=""
+
 RUN go tool sqlc generate
 
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o server ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X main.buildSHA=${BUILD_SHA}" -o server ./cmd/api
 
 FROM alpine:latest
 

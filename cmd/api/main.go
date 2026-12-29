@@ -10,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/Luzin7/vozzera-backend/internal/auth"
 	"github.com/Luzin7/vozzera-backend/internal/chat"
@@ -31,6 +32,23 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
+
+var buildSHA string
+
+const (
+	renderGitCommitEnv = "RENDER_GIT_COMMIT"
+	unknownBuildSHA    = "unknown"
+)
+
+func resolveBuildSHA() string {
+	if buildSHA != "" {
+		return buildSHA
+	}
+	if envSHA := os.Getenv(renderGitCommitEnv); envSHA != "" {
+		return envSHA
+	}
+	return unknownBuildSHA
+}
 
 func main() {
 	cfg := config.Load()
