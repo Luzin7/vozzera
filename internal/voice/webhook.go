@@ -109,11 +109,12 @@ func (h *WebhookHandler) dispatch(ctx context.Context, roomID uuid.UUID, event *
 
 func (h *WebhookHandler) handleTrackEvent(ctx context.Context, roomID uuid.UUID, roomSID string, event *livekit.WebhookEvent) error {
 	source := event.GetTrack().GetSource()
-	h.trackMediaChange(ctx, roomID, roomSID, event, source)
-	if source != livekit.TrackSource_SCREEN_SHARE || h.lister == nil {
-		return nil
+	var reconcileErr error
+	if source == livekit.TrackSource_SCREEN_SHARE && h.lister != nil {
+		reconcileErr = h.reconcileShare(ctx, roomID, event.GetRoom())
 	}
-	return h.reconcileShare(ctx, roomID, event.GetRoom())
+	h.trackMediaChange(ctx, roomID, roomSID, event, source)
+	return reconcileErr
 }
 
 func (h *WebhookHandler) trackMediaChange(ctx context.Context, roomID uuid.UUID, roomSID string, event *livekit.WebhookEvent, source livekit.TrackSource) {
@@ -152,17 +153,17 @@ func (h *WebhookHandler) handleJoined(ctx context.Context, roomID uuid.UUID, roo
 		return err
 	}
 
-	h.trackParticipantJoined(ctx, roomID, roomSID, p, at, roomCreatedAt, int32(len(result.Participants)))
 	h.events.publishPresence(ctx, roomID, realtime.PresenceJoined, result.Participants)
 	h.events.publishSession(ctx, roomID, result.SessionStartedAt)
-	if result.ClearedAway == nil {
-		return nil
+	if result.ClearedAway != nil {
+		logAwayCleared(*result.ClearedAway, "joined")
+		_ = h.events.publishCurrentAwayList(ctx, roomID)
+		h.events.publishEnded(ctx, result.ClearedAway.RoomID, result.ClearedAway.UserID, AwayEndedReturned)
 	}
-
-	h.trackAwayEnded(ctx, result.ClearedAway.RoomID, result.ClearedAway.UserID, at)
-	logAwayCleared(*result.ClearedAway, "joined")
-	_ = h.events.publishCurrentAwayList(ctx, roomID)
-	h.events.publishEnded(ctx, result.ClearedAway.RoomID, result.ClearedAway.UserID, AwayEndedReturned)
+	h.trackParticipantJoined(ctx, roomID, roomSID, p, at, roomCreatedAt, int32(len(result.Participants)))
+	if result.ClearedAway != nil {
+		h.trackAwayEnded(ctx, result.ClearedAway.RoomID, result.ClearedAway.UserID, at)
+	}
 	return nil
 }
 
@@ -177,8 +178,8 @@ func (h *WebhookHandler) handleLeft(ctx context.Context, roomID uuid.UUID, roomS
 		return err
 	}
 
-	h.trackParticipantLeft(ctx, roomID, roomSID, p, at)
 	if !result.Left && h.leaves.Consume(p.SID) {
+		h.trackParticipantLeft(ctx, roomID, roomSID, p, at)
 		return nil
 	}
 
@@ -188,6 +189,7 @@ func (h *WebhookHandler) handleLeft(ctx context.Context, roomID uuid.UUID, roomS
 		h.events.publishAwayList(ctx, roomID, nil)
 	}
 	h.announceRemovedAwayEnded(ctx, roomID, result.RemovedAway, "room_empty")
+	h.trackParticipantLeft(ctx, roomID, roomSID, p, at)
 	return nil
 }
 
@@ -197,16 +199,16 @@ func (h *WebhookHandler) handleFinished(ctx context.Context, roomID uuid.UUID, r
 		return err
 	}
 
+	h.events.publishPresence(ctx, roomID, realtime.PresenceSnapshot, nil)
+	h.events.publishSession(ctx, roomID, nil)
+	h.events.publishAwayList(ctx, roomID, nil)
+	h.announceRemovedAwayEnded(ctx, roomID, removed, "room_finished")
 	trackErr := h.tracker.OnRoomFinished(ctx, TrackFinishedEvent{
 		RoomSID: roomSID,
 		RoomID:  roomID,
 		At:      unixMillis(event.GetCreatedAt()),
 	})
 	logTrackingFailure("room_finished", roomID, roomSID, trackErr)
-	h.events.publishPresence(ctx, roomID, realtime.PresenceSnapshot, nil)
-	h.events.publishSession(ctx, roomID, nil)
-	h.events.publishAwayList(ctx, roomID, nil)
-	h.announceRemovedAwayEnded(ctx, roomID, removed, "room_finished")
 	return nil
 }
 
@@ -253,5 +255,8 @@ func (h *WebhookHandler) announceRemovedAwayEnded(ctx context.Context, roomID uu
 }
 
 func unixMillis(seconds int64) time.Time {
+	if seconds <= 0 {
+		return time.Time{}
+	}
 	return time.UnixMilli(seconds * 1000)
 }

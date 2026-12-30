@@ -57,7 +57,7 @@ type ActivityDelta struct {
 type Repository interface {
 	UpsertRoomAndParticipation(ctx context.Context, room RoomSessionUpsert, part ParticipationInsert) error
 	CloseParticipationAndRecordCopresence(ctx context.Context, params CloseParticipationParams) (CloseParticipationResult, error)
-	AccumulateDurations(ctx context.Context, update DurationUpdate) error
+	AccumulateDurations(ctx context.Context, update DurationUpdate) (bool, error)
 	ListOpenParticipationSIDsByRoomSID(ctx context.Context, roomSID string) ([]string, error)
 	ListOpenParticipationSIDsByRoomID(ctx context.Context, roomID uuid.UUID) ([]string, error)
 	CloseRoomSession(ctx context.Context, roomSID string, endedAt time.Time, reason string) error

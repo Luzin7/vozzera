@@ -84,7 +84,7 @@ func (s *RegisterService) Execute(ctx context.Context, in RegisterInput) (Regist
 }
 
 func resolveRegisterTimezone(raw string) (string, error) {
-	if raw == "" {
+	if strings.TrimSpace(raw) == "" {
 		return timezone.DefaultTimezone, nil
 	}
 	tz, err := timezone.Validate(raw)

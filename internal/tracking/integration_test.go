@@ -508,3 +508,26 @@ func TestIntegration_RoomGonePorRoomIDFechaParticipacaoESala(t *testing.T) {
 		t.Fatalf("ended_at=%v close_reason=%q, want room_gone", endedAt, reason)
 	}
 }
+
+func TestIntegration_RestoreAllSetsTTL(t *testing.T) {
+	ctx := context.Background()
+	kv := newTestValkey(t)
+	store := NewKVActiveStateStore(kv, "test-"+uuid.NewString())
+	startedAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	if err := store.RestoreAll(ctx, "PA_restore", ActiveStateSnapshot{CameraStartedAt: &startedAt}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok, err := store.PeekState(ctx, "PA_restore", FieldCameraStartedAt)
+	if err != nil || !ok || !got.Equal(startedAt) {
+		t.Fatalf("PeekState = (%v, %v, %v), want (%v, true, nil)", got, ok, err, startedAt)
+	}
+	ttl, err := kv.TTL(ctx, store.participantKey("PA_restore")).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ttl <= 0 || ttl > activeStateTTL {
+		t.Fatalf("TTL = %v, want (0, %v]", ttl, activeStateTTL)
+	}
+}

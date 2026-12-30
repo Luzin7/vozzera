@@ -77,11 +77,6 @@ func (s *LeaveVoiceService) leave(ctx context.Context, in LeaveVoiceInput, sid s
 	}
 
 	s.leaves.Record(sid)
-	logTrackingFailure("leave_voice", in.RoomID, "", s.tracker.OnParticipantLeft(ctx, TrackLeftEvent{
-		RoomID:         in.RoomID,
-		ParticipantSID: sid,
-		At:             startedAt.UTC(),
-	}))
 
 	s.events.publishPresence(ctx, in.RoomID, realtime.PresenceLeft, result.Participants)
 	s.events.publishSession(ctx, in.RoomID, result.SessionStartedAt)
@@ -93,6 +88,11 @@ func (s *LeaveVoiceService) leave(ctx context.Context, in LeaveVoiceInput, sid s
 		s.events.publishEnded(ctx, in.RoomID, entry.UserID, AwayEndedRoomEmpty)
 	}
 	log.Printf("voice.leave room_id=%s user_id=%s sid=%s publish_ms=%d", in.RoomID, in.UserID, sid, s.now().Sub(startedAt).Milliseconds())
+	logTrackingFailure("leave_voice", in.RoomID, "", s.tracker.OnParticipantLeft(ctx, TrackLeftEvent{
+		RoomID:         in.RoomID,
+		ParticipantSID: sid,
+		At:             startedAt.UTC(),
+	}))
 	return nil
 }
 

@@ -35,11 +35,14 @@ func (s *ReleaseAwayService) Execute(ctx context.Context, in ReleaseAwayInput) e
 	}
 
 	logAwayCleared(*removed, "connection_closed")
-	logTrackingFailure("away_ended", removed.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: removed.RoomID, UserID: removed.UserID, At: time.Now().UTC()}))
-	if err := s.events.publishCurrentAwayList(ctx, removed.RoomID); err != nil {
-		return ErrVoiceStateUnavailable(err)
+	pubErr := s.events.publishCurrentAwayList(ctx, removed.RoomID)
+	if pubErr == nil {
+		s.events.publishEnded(ctx, removed.RoomID, removed.UserID, AwayEndedConnectionClosed)
 	}
-	s.events.publishEnded(ctx, removed.RoomID, removed.UserID, AwayEndedConnectionClosed)
+	logTrackingFailure("away_ended", removed.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: removed.RoomID, UserID: removed.UserID, At: time.Now().UTC()}))
+	if pubErr != nil {
+		return ErrVoiceStateUnavailable(pubErr)
+	}
 	return nil
 }
 

@@ -101,3 +101,15 @@ func TestWebhookHandler_Handle_PayloadMalFormado(t *testing.T) {
 		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
 	}
 }
+
+func TestUnixMillis_ZeroENegativoRetornaTimeZero(t *testing.T) {
+	if got := unixMillis(0); !got.IsZero() {
+		t.Fatalf("unixMillis(0) = %v, want zero time", got)
+	}
+	if got := unixMillis(-10); !got.IsZero() {
+		t.Fatalf("unixMillis(-10) = %v, want zero time", got)
+	}
+	if got := unixMillis(1_700_000_000); got.Unix() != 1_700_000_000 {
+		t.Fatalf("unixMillis(1700000000) = %v, want 1700000000", got)
+	}
+}

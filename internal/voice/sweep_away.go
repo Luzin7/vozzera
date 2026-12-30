@@ -19,6 +19,8 @@ func NewSweepAwayService(state VoiceRoomState, publisher realtime.Publisher, tra
 	return &SweepAwayService{state: state, events: newAwayEvents(state, publisher), tracker: tracker}
 }
 
+const sweepAwayTrackingTimeout = 2 * time.Second
+
 func (s *SweepAwayService) Execute(ctx context.Context) error {
 	removed, err := s.state.SweepDeadOwners(ctx)
 	if err != nil {
@@ -30,7 +32,6 @@ func (s *SweepAwayService) Execute(ctx context.Context) error {
 	var rooms []uuid.UUID
 	for _, entry := range removed {
 		logAwayCleared(entry, "swept")
-		logTrackingFailure("away_ended", entry.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: entry.RoomID, UserID: entry.UserID, At: time.Now().UTC()}))
 		if _, seen := byRoom[entry.RoomID]; !seen {
 			rooms = append(rooms, entry.RoomID)
 		}
@@ -44,6 +45,13 @@ func (s *SweepAwayService) Execute(ctx context.Context) error {
 		for _, entry := range byRoom[roomID] {
 			s.events.publishEnded(ctx, roomID, entry.UserID, AwayEndedConnectionClosed)
 		}
+	}
+
+	for _, entry := range removed {
+		entryCtx, cancel := context.WithTimeout(ctx, sweepAwayTrackingTimeout)
+		err := s.tracker.OnAwayEnded(entryCtx, TrackAwayEndedEvent{RoomID: entry.RoomID, UserID: entry.UserID, At: time.Now().UTC()})
+		cancel()
+		logTrackingFailure("away_ended", entry.RoomID, "", err)
 	}
 	return nil
 }

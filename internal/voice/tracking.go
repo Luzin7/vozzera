@@ -53,6 +53,7 @@ type TrackMediaEvent struct {
 
 type TrackAwayEvent struct {
 	RoomID         uuid.UUID
+	PrevRoomID     uuid.UUID
 	UserID         uuid.UUID
 	ParticipantSID string
 	At             time.Time

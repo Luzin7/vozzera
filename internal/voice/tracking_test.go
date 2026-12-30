@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/google/uuid"
 	"github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/livekit"
@@ -462,4 +463,152 @@ func TestSweepAwayService_FalhaNoTrackerLogaEMantemSucesso(t *testing.T) {
 	if !strings.Contains(buf.String(), "voice.tracking level=warn step=away_ended") || !strings.Contains(buf.String(), "tracking fora") {
 		t.Fatalf("log = %q, want falha de away_ended registrada", buf.String())
 	}
+}
+
+type orderRecordingPublisher struct {
+	events *[]string
+}
+
+func (p *orderRecordingPublisher) Publish(_ context.Context, _ realtime.Topic, _ realtime.Envelope) error {
+	*p.events = append(*p.events, "publish")
+	return nil
+}
+
+type orderRecordingTracker struct {
+	fakeVoiceTracker
+	events *[]string
+}
+
+func (t *orderRecordingTracker) OnParticipantJoined(_ context.Context, ev TrackJoinedEvent) error {
+	*t.events = append(*t.events, "track")
+	return t.fakeVoiceTracker.OnParticipantJoined(context.Background(), ev)
+}
+
+func (t *orderRecordingTracker) OnParticipantLeft(_ context.Context, ev TrackLeftEvent) error {
+	*t.events = append(*t.events, "track")
+	return t.fakeVoiceTracker.OnParticipantLeft(context.Background(), ev)
+}
+
+func (t *orderRecordingTracker) OnRoomFinished(_ context.Context, ev TrackFinishedEvent) error {
+	*t.events = append(*t.events, "track")
+	return t.fakeVoiceTracker.OnRoomFinished(context.Background(), ev)
+}
+
+func (t *orderRecordingTracker) OnAwayEntered(_ context.Context, ev TrackAwayEvent) error {
+	*t.events = append(*t.events, "track")
+	return t.fakeVoiceTracker.OnAwayEntered(context.Background(), ev)
+}
+
+func (t *orderRecordingTracker) OnAwayEnded(_ context.Context, ev TrackAwayEndedEvent) error {
+	*t.events = append(*t.events, "track")
+	return t.fakeVoiceTracker.OnAwayEnded(context.Background(), ev)
+}
+
+func assertPublishBeforeTrack(t *testing.T, events []string) {
+	t.Helper()
+	firstTrack := -1
+	lastPublish := -1
+	for i, ev := range events {
+		if ev == "track" && firstTrack == -1 {
+			firstTrack = i
+		}
+		if ev == "publish" {
+			lastPublish = i
+		}
+	}
+	if firstTrack == -1 || lastPublish == -1 {
+		t.Fatalf("events = %v, esperava ao menos um publish e um track", events)
+	}
+	if lastPublish > firstTrack {
+		t.Fatalf("events = %v, publish ocorreu após track", events)
+	}
+}
+
+func TestWebhook_PublicaAntesDeTracking(t *testing.T) {
+	t.Run("joined", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, userID := joinedRoomWithAwayUser(t, state, 1_700_000_000_000)
+		handler := NewWebhookHandler(webhookKey, webhookSecret, state, &orderRecordingPublisher{events: &events}, NewRecentLeaves(), &orderRecordingTracker{events: &events})
+		serveWebhook(handler, signedWebhookRequest(t, joinedSpec(roomID, userID, "sid-back", 1_700_000_000)))
+		assertPublishBeforeTrack(t, events)
+	})
+	t.Run("left", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, userID := uuid.New(), uuid.New()
+		mustJoin(t, state, roomID, participantOf(userID, "sid-a"), at(0))
+		handler := NewWebhookHandler(webhookKey, webhookSecret, state, &orderRecordingPublisher{events: &events}, NewRecentLeaves(), &orderRecordingTracker{events: &events})
+		serveWebhook(handler, signedWebhookRequest(t, webhookEventSpec{event: "participant_left", eventID: "EV_l", roomID: roomID, userID: userID, sid: "sid-a", createdAt: 1_700_000_100}))
+		assertPublishBeforeTrack(t, events)
+	})
+	t.Run("finished", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, _ := joinedRoomWithAwayUser(t, state, 1_700_000_000_000)
+		handler := NewWebhookHandler(webhookKey, webhookSecret, state, &orderRecordingPublisher{events: &events}, NewRecentLeaves(), &orderRecordingTracker{events: &events})
+		serveWebhook(handler, signedWebhookRequest(t, webhookEventSpec{event: "room_finished", eventID: "EV_f", roomID: roomID, userID: uuid.New(), sid: "x", createdAt: 1_700_000_200}))
+		assertPublishBeforeTrack(t, events)
+	})
+}
+
+func TestLeaveVoiceEAway_PublicaAntesDeTracking(t *testing.T) {
+	t.Run("leave_voice", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, userID := uuid.New(), uuid.New()
+		mustJoin(t, state, roomID, participantOf(userID, "sid-a"), at(0))
+		svc := NewLeaveVoiceService(state, &orderRecordingPublisher{events: &events}, NewRecentLeaves(), &orderRecordingTracker{events: &events})
+		if err := svc.Execute(context.Background(), LeaveVoiceInput{RoomID: roomID, UserID: userID, SID: "sid-a"}); err != nil {
+			t.Fatal(err)
+		}
+		assertPublishBeforeTrack(t, events)
+	})
+	t.Run("enter_away", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, _ := joinedRoom(t, state)
+		in := enterInput(roomID)
+		mustJoin(t, state, roomID, participantOf(in.UserID, "sid-a"), at(0))
+		svc := NewEnterAwayService(state, fakeRoomAuthorizer{}, &orderRecordingPublisher{events: &events}, &orderRecordingTracker{events: &events})
+		if err := svc.Execute(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		assertPublishBeforeTrack(t, events)
+	})
+	t.Run("leave_away", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, _ := joinedRoom(t, state)
+		in := enterInput(roomID)
+		mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: in.UserID, Username: "alice", Since: at(0), Owner: in.Owner})
+		svc := NewLeaveAwayService(state, &orderRecordingPublisher{events: &events}, &orderRecordingTracker{events: &events})
+		if err := svc.Execute(context.Background(), LeaveAwayInput{UserID: in.UserID}); err != nil {
+			t.Fatal(err)
+		}
+		assertPublishBeforeTrack(t, events)
+	})
+	t.Run("release_away", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, _ := joinedRoom(t, state)
+		in := enterInput(roomID)
+		mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: in.UserID, Username: "alice", Since: at(0), Owner: in.Owner})
+		svc := NewReleaseAwayService(state, &orderRecordingPublisher{events: &events}, &orderRecordingTracker{events: &events})
+		if err := svc.Execute(context.Background(), ReleaseAwayInput{UserID: in.UserID, Owner: in.Owner}); err != nil {
+			t.Fatal(err)
+		}
+		assertPublishBeforeTrack(t, events)
+	})
+	t.Run("sweep_away", func(t *testing.T) {
+		var events []string
+		state := newTestState()
+		roomID, _ := joinedRoom(t, state)
+		mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: uuid.New(), Username: "alice", Since: at(0), Owner: AwayOwner{InstanceID: uuid.New(), ConnID: uuid.New()}})
+		svc := NewSweepAwayService(state, &orderRecordingPublisher{events: &events}, &orderRecordingTracker{events: &events})
+		if err := svc.Execute(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		assertPublishBeforeTrack(t, events)
+	})
 }

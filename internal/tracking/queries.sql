@@ -66,7 +66,7 @@ FOR UPDATE OF vrs;
 
 -- name: CloseVoiceParticipation :one
 UPDATE voice_participation_sessions
-SET left_at = sqlc.arg(left_at),
+SET left_at = GREATEST(joined_at, sqlc.arg(left_at)::timestamptz),
     duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM (sqlc.arg(left_at)::timestamptz - joined_at))::integer),
     away_seconds = away_seconds + sqlc.arg(away_seconds)::integer,
     screen_share_seconds = screen_share_seconds + sqlc.arg(screen_share_seconds)::integer,
@@ -78,12 +78,14 @@ WHERE livekit_participant_sid = sqlc.arg(livekit_participant_sid)
 RETURNING id, livekit_room_sid, user_id, joined_at, left_at;
 
 -- name: ListOpenPeerParticipations :many
-SELECT user_id, joined_at
+SELECT user_id, MIN(joined_at)::timestamptz AS joined_at
 FROM voice_participation_sessions
 WHERE livekit_room_sid = sqlc.arg(livekit_room_sid)
   AND user_id <> sqlc.arg(user_id)
   AND left_at IS NULL
-  AND joined_at < sqlc.arg(window_end)::timestamptz;
+  AND joined_at < sqlc.arg(window_end)::timestamptz
+GROUP BY user_id
+ORDER BY user_id;
 
 -- name: UpsertVoiceCopresenceDaily :exec
 INSERT INTO voice_copresence_daily (day_utc, user_a_id, user_b_id, overlap_seconds)
@@ -91,7 +93,7 @@ VALUES (sqlc.arg(day_utc), sqlc.arg(user_a_id), sqlc.arg(user_b_id), sqlc.arg(ov
 ON CONFLICT (day_utc, user_a_id, user_b_id) DO UPDATE SET
     overlap_seconds = voice_copresence_daily.overlap_seconds + EXCLUDED.overlap_seconds;
 
--- name: AccumulateParticipantDurations :exec
+-- name: AccumulateParticipantDurations :execrows
 UPDATE voice_participation_sessions
 SET away_seconds = away_seconds + sqlc.arg(away_seconds)::integer,
     screen_share_seconds = screen_share_seconds + sqlc.arg(screen_share_seconds)::integer,
@@ -113,7 +115,7 @@ WHERE room_id = sqlc.arg(room_id)
 
 -- name: CloseVoiceRoomSession :exec
 UPDATE voice_room_sessions
-SET ended_at = sqlc.arg(ended_at),
+SET ended_at = GREATEST(started_at, sqlc.arg(ended_at)::timestamptz),
     duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM (sqlc.arg(ended_at)::timestamptz - started_at))::integer),
     close_reason = sqlc.arg(close_reason)
 WHERE livekit_room_sid = sqlc.arg(livekit_room_sid)
@@ -121,7 +123,7 @@ WHERE livekit_room_sid = sqlc.arg(livekit_room_sid)
 
 -- name: CloseOpenVoiceRoomSessionsByRoomID :exec
 UPDATE voice_room_sessions
-SET ended_at = sqlc.arg(ended_at),
+SET ended_at = GREATEST(started_at, sqlc.arg(ended_at)::timestamptz),
     duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM (sqlc.arg(ended_at)::timestamptz - started_at))::integer),
     close_reason = sqlc.arg(close_reason)
 WHERE room_id = sqlc.arg(room_id)

@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/httpx"
 	"github.com/google/uuid"
 )
 
@@ -41,7 +44,7 @@ func (m *memoryActiveStateStore) StartState(_ context.Context, participantSID, f
 	return true, nil
 }
 
-func (m *memoryActiveStateStore) StopState(_ context.Context, participantSID, field string, _ time.Time) (time.Time, bool, error) {
+func (m *memoryActiveStateStore) PeekState(_ context.Context, participantSID, field string) (time.Time, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fields, ok := m.states[participantSID]
@@ -52,14 +55,61 @@ func (m *memoryActiveStateStore) StopState(_ context.Context, participantSID, fi
 	if !exists {
 		return time.Time{}, false, nil
 	}
-	delete(fields, field)
 	return startedAt, true, nil
 }
 
-func (m *memoryActiveStateStore) PeekAll(_ context.Context, participantSID string) (ActiveStateSnapshot, error) {
+func (m *memoryActiveStateStore) DeleteStateIfMatch(_ context.Context, participantSID, field string, expected time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fields, ok := m.states[participantSID]
+	if !ok {
+		return false, nil
+	}
+	startedAt, exists := fields[field]
+	if !exists || !startedAt.Equal(expected.UTC()) {
+		return false, nil
+	}
+	delete(fields, field)
+	return true, nil
+}
+
+func (m *memoryActiveStateStore) PopAll(_ context.Context, participantSID string) (ActiveStateSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fields := m.states[participantSID]
+	delete(m.states, participantSID)
+	return snapshotFromFields(fields), nil
+}
+
+func (m *memoryActiveStateStore) RestoreAll(_ context.Context, participantSID string, snap ActiveStateSnapshot) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fields, ok := m.states[participantSID]
+	if !ok {
+		fields = make(map[string]time.Time)
+		m.states[participantSID] = fields
+	}
+	restoreField := func(name string, at *time.Time) {
+		if at == nil {
+			return
+		}
+		if _, exists := fields[name]; !exists {
+			fields[name] = at.UTC()
+		}
+	}
+	restoreField(FieldScreenShareStartedAt, snap.ScreenShareStartedAt)
+	restoreField(FieldCameraStartedAt, snap.CameraStartedAt)
+	restoreField(FieldAwayStartedAt, snap.AwayStartedAt)
+	return nil
+}
+
+func (m *memoryActiveStateStore) peekAllSnapshot(participantSID string) ActiveStateSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return snapshotFromFields(m.states[participantSID])
+}
+
+func snapshotFromFields(fields map[string]time.Time) ActiveStateSnapshot {
 	var snap ActiveStateSnapshot
 	if t, ok := fields[FieldScreenShareStartedAt]; ok {
 		v := t
@@ -73,52 +123,53 @@ func (m *memoryActiveStateStore) PeekAll(_ context.Context, participantSID strin
 		v := t
 		snap.AwayStartedAt = &v
 	}
-	return snap, nil
+	return snap
 }
 
-func (m *memoryActiveStateStore) ClearAll(_ context.Context, participantSID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.states, participantSID)
-	return nil
-}
-
-func (m *memoryActiveStateStore) SetAwayParticipant(_ context.Context, userID uuid.UUID, participantSID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.awaySID[userID] = participantSID
-	return nil
-}
-
-func (m *memoryActiveStateStore) PopAwayParticipant(_ context.Context, userID uuid.UUID) (string, bool, error) {
+func (m *memoryActiveStateStore) PeekAwayParticipant(_ context.Context, userID uuid.UUID) (string, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sid, ok := m.awaySID[userID]
-	if !ok {
-		return "", false, nil
+	return sid, ok, nil
+}
+
+func (m *memoryActiveStateStore) SwapAwayParticipant(_ context.Context, userID uuid.UUID, participantSID string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prev, ok := m.awaySID[userID]
+	m.awaySID[userID] = participantSID
+	return prev, ok, nil
+}
+
+func (m *memoryActiveStateStore) DeleteAwayParticipantIfMatch(_ context.Context, userID uuid.UUID, expectedSID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sid, ok := m.awaySID[userID]
+	if !ok || sid != expectedSID {
+		return false, nil
 	}
 	delete(m.awaySID, userID)
-	return sid, true, nil
+	return true, nil
 }
 
 type failingStateStore struct {
 	*memoryActiveStateStore
-	peekErr  error
-	clearErr error
+	popErr       error
+	clearAwayErr error
 }
 
-func (f *failingStateStore) PeekAll(ctx context.Context, participantSID string) (ActiveStateSnapshot, error) {
-	if f.peekErr != nil {
-		return ActiveStateSnapshot{}, f.peekErr
+func (f *failingStateStore) PopAll(ctx context.Context, participantSID string) (ActiveStateSnapshot, error) {
+	if f.popErr != nil {
+		return ActiveStateSnapshot{}, f.popErr
 	}
-	return f.memoryActiveStateStore.PeekAll(ctx, participantSID)
+	return f.memoryActiveStateStore.PopAll(ctx, participantSID)
 }
 
-func (f *failingStateStore) ClearAll(ctx context.Context, participantSID string) error {
-	if f.clearErr != nil {
-		return f.clearErr
+func (f *failingStateStore) DeleteAwayParticipantIfMatch(ctx context.Context, userID uuid.UUID, expectedSID string) (bool, error) {
+	if f.clearAwayErr != nil {
+		return false, f.clearAwayErr
 	}
-	return f.memoryActiveStateStore.ClearAll(ctx, participantSID)
+	return f.memoryActiveStateStore.DeleteAwayParticipantIfMatch(ctx, userID, expectedSID)
 }
 
 func captureTrackingLog(t *testing.T) *bytes.Buffer {
@@ -134,7 +185,9 @@ type fakeRepository struct {
 	upsertErr         error
 	closeErr          error
 	closeErrBySID     map[string]error
+	closeFn           func(ctx context.Context, params CloseParticipationParams) (CloseParticipationResult, error)
 	accumulateErr     error
+	accumulateZero    bool
 	listByRoomSIDErr  error
 	listByRoomIDErr   error
 	closeRoomErr      error
@@ -162,7 +215,10 @@ func (f *fakeRepository) UpsertRoomAndParticipation(_ context.Context, _ RoomSes
 	return nil
 }
 
-func (f *fakeRepository) CloseParticipationAndRecordCopresence(_ context.Context, params CloseParticipationParams) (CloseParticipationResult, error) {
+func (f *fakeRepository) CloseParticipationAndRecordCopresence(ctx context.Context, params CloseParticipationParams) (CloseParticipationResult, error) {
+	if f.closeFn != nil {
+		return f.closeFn(ctx, params)
+	}
 	if err, ok := f.closeErrBySID[params.LiveKitParticipantSID]; ok {
 		return CloseParticipationResult{}, err
 	}
@@ -173,12 +229,15 @@ func (f *fakeRepository) CloseParticipationAndRecordCopresence(_ context.Context
 	return f.closeRes, nil
 }
 
-func (f *fakeRepository) AccumulateDurations(_ context.Context, update DurationUpdate) error {
+func (f *fakeRepository) AccumulateDurations(_ context.Context, update DurationUpdate) (bool, error) {
 	if f.accumulateErr != nil {
-		return f.accumulateErr
+		return false, f.accumulateErr
+	}
+	if f.accumulateZero {
+		return false, nil
 	}
 	f.accumulated = append(f.accumulated, update)
-	return nil
+	return true, nil
 }
 
 func (f *fakeRepository) ListOpenParticipationSIDsByRoomSID(_ context.Context, roomSID string) ([]string, error) {
@@ -280,7 +339,7 @@ func TestService_ClosePreservaEstadoKVQuandoDBFalha(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperava erro do repositório")
 	}
-	snap, _ := store.PeekAll(context.Background(), "PA_1")
+	snap := store.peekAllSnapshot("PA_1")
 	if snap.ScreenShareStartedAt == nil {
 		t.Fatal("estado em andamento não deveria ser apagado quando DB falha")
 	}
@@ -350,10 +409,10 @@ func TestService_UpdateTimezoneValidaSemForcarSaoPaulo(t *testing.T) {
 	}
 }
 
-func TestService_ParticipantLeftComPeekAllFalhandoRetornaErroSemFecharNemLimpar(t *testing.T) {
+func TestService_ParticipantLeftComPopAllFalhandoRetornaErroSemFecharNemLimpar(t *testing.T) {
 	repo := &fakeRepository{}
 	inner := newMemoryActiveStateStore()
-	store := &failingStateStore{memoryActiveStateStore: inner, peekErr: errors.New("valkey leitura falhou")}
+	store := &failingStateStore{memoryActiveStateStore: inner, popErr: errors.New("valkey leitura falhou")}
 	svc := NewService(repo, store)
 	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	if _, err := inner.StartState(context.Background(), "PA_1", FieldCameraStartedAt, start); err != nil {
@@ -368,24 +427,24 @@ func TestService_ParticipantLeftComPeekAllFalhandoRetornaErroSemFecharNemLimpar(
 	})
 
 	if err == nil {
-		t.Fatal("esperava erro do PeekAll")
+		t.Fatal("esperava erro do PopAll")
 	}
 	if len(repo.closed) != 0 {
 		t.Fatalf("participação fechada apesar da falha: %+v", repo.closed)
 	}
-	snap, peekErr := inner.PeekAll(context.Background(), "PA_1")
-	if peekErr != nil || snap.CameraStartedAt == nil {
-		t.Fatalf("estado KV deveria continuar intacto: snap=%+v err=%v", snap, peekErr)
+	snap := inner.peekAllSnapshot("PA_1")
+	if snap.CameraStartedAt == nil {
+		t.Fatalf("estado KV deveria continuar intacto: snap=%+v", snap)
 	}
-	if !strings.Contains(buf.String(), "step=peek_state") || !strings.Contains(buf.String(), "valkey leitura falhou") {
-		t.Fatalf("log = %q, want step=peek_state com o erro", buf.String())
+	if !strings.Contains(buf.String(), "step=pop_state") || !strings.Contains(buf.String(), "valkey leitura falhou") {
+		t.Fatalf("log = %q, want step=pop_state com o erro", buf.String())
 	}
 }
 
-func TestService_ParticipantLeftComClearAllFalhandoRetornaErro(t *testing.T) {
+func TestService_ParticipantLeftComClearAwayFalhandoRetornaErro(t *testing.T) {
 	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	repo := &fakeRepository{closeRes: CloseParticipationResult{Closed: true, UserID: uuid.New(), JoinedAt: at, LeftAt: at.Add(time.Minute)}}
-	store := &failingStateStore{memoryActiveStateStore: newMemoryActiveStateStore(), clearErr: errors.New("valkey clear falhou")}
+	store := &failingStateStore{memoryActiveStateStore: newMemoryActiveStateStore(), clearAwayErr: errors.New("valkey clear falhou")}
 	svc := NewService(repo, store)
 	buf := captureTrackingLog(t)
 
@@ -396,13 +455,13 @@ func TestService_ParticipantLeftComClearAllFalhandoRetornaErro(t *testing.T) {
 	})
 
 	if err == nil {
-		t.Fatal("esperava erro do ClearAll")
+		t.Fatal("esperava erro ao limpar away_sid")
 	}
 	if len(repo.closed) != 1 {
-		t.Fatalf("participação deveria ter sido fechada antes do ClearAll: %+v", repo.closed)
+		t.Fatalf("participação deveria ter sido fechada antes de limpar away_sid: %+v", repo.closed)
 	}
-	if !strings.Contains(buf.String(), "step=clear_state") || !strings.Contains(buf.String(), "valkey clear falhou") {
-		t.Fatalf("log = %q, want step=clear_state com o erro", buf.String())
+	if !strings.Contains(buf.String(), "step=clear_away_sid") || !strings.Contains(buf.String(), "valkey clear falhou") {
+		t.Fatalf("log = %q, want step=clear_away_sid com o erro", buf.String())
 	}
 }
 
@@ -444,6 +503,10 @@ func TestService_TrackStateComAccumulateDurationsFalhandoRetornaErro(t *testing.
 	if !strings.Contains(buf.String(), "step=accumulate_durations") || !strings.Contains(buf.String(), "accumulate falhou") {
 		t.Fatalf("log = %q, want step=accumulate_durations com o erro", buf.String())
 	}
+	snap := store.peekAllSnapshot("PA_1")
+	if snap.CameraStartedAt == nil {
+		t.Fatalf("estado camera_started_at foi apagado apesar da falha do DB: snap=%+v", snap)
+	}
 }
 
 func TestService_AwayEndedComAccumulateDurationsFalhandoRetornaErro(t *testing.T) {
@@ -478,6 +541,13 @@ func TestService_AwayEndedComAccumulateDurationsFalhandoRetornaErro(t *testing.T
 	}
 	if !strings.Contains(buf.String(), "step=accumulate_durations") || !strings.Contains(buf.String(), "metric=away_seconds") {
 		t.Fatalf("log = %q, want step=accumulate_durations com metric=away_seconds", buf.String())
+	}
+	snap := store.peekAllSnapshot("PA_away")
+	if snap.AwayStartedAt == nil {
+		t.Fatalf("estado away_started_at foi apagado apesar da falha do DB: snap=%+v", snap)
+	}
+	if store.awaySID[userID] != "PA_away" {
+		t.Fatalf("away_sid foi apagado apesar da falha do DB: got %q, want PA_away", store.awaySID[userID])
 	}
 }
 
@@ -660,5 +730,177 @@ func TestService_ReconcileRoomPropagaFalhaDeListagem(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "step=reconcile_list_open") {
 		t.Fatalf("log = %q, want step=reconcile_list_open", buf.String())
+	}
+}
+
+func TestHandlers_CacheControlPrivateNoStoreEmErros(t *testing.T) {
+	svc := NewService(&fakeRepository{}, newMemoryActiveStateStore())
+	mux := http.NewServeMux()
+	authMW := httpx.Auth(func(context.Context, string) (httpx.UserClaims, error) {
+		return httpx.UserClaims{UserID: uuid.New()}, nil
+	})
+	RegisterHandlers(mux, HandlerDeps{Service: svc, AuthMW: authMW})
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "timezone invalid json", method: http.MethodPatch, path: "/api/me/timezone", body: "{"},
+		{name: "timezone invalid zone", method: http.MethodPatch, path: "/api/me/timezone", body: `{"timezone":"Invalid/Zone"}`},
+		{name: "app open invalid json", method: http.MethodPost, path: "/api/activity/app-open", body: "{"},
+		{name: "app open invalid platform", method: http.MethodPost, path: "/api/activity/app-open", body: `{"platform":"mobile"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.AddCookie(&http.Cookie{Name: httpx.SessionCookieName, Value: "tok"})
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code < 400 {
+				t.Fatalf("status = %d, want 4xx", w.Code)
+			}
+			if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
+				t.Fatalf("Cache-Control = %q, want private, no-store", got)
+			}
+		})
+	}
+}
+
+func TestService_AccumulateZeroRowsNaoRegistraActivitySpan(t *testing.T) {
+	repo := &fakeRepository{accumulateZero: true}
+	store := newMemoryActiveStateStore()
+	svc := NewService(repo, store)
+	userID, roomID := uuid.New(), uuid.New()
+	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	if err := svc.RecordTrackState(context.Background(), TrackStateInput{
+		ParticipantSID: "PA_cam", RoomID: roomID, UserID: userID, Kind: TrackKindCamera, Active: true, At: start,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordTrackState(context.Background(), TrackStateInput{
+		ParticipantSID: "PA_cam", RoomID: roomID, UserID: userID, Kind: TrackKindCamera, Active: false, At: start.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordAwayEntered(context.Background(), AwayEnteredInput{
+		RoomID: roomID, UserID: userID, ParticipantSID: "PA_away", At: start,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordAwayEnded(context.Background(), AwayEndedInput{
+		RoomID: roomID, UserID: userID, At: start.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, act := range repo.activities {
+		if act.Metric == MetricCameraSeconds || act.Metric == MetricAwaySeconds {
+			t.Fatalf("registrou activity_daily indevida com 0 rows atualizadas: %+v", repo.activities)
+		}
+	}
+	if store.peekAllSnapshot("PA_cam").CameraStartedAt != nil || store.peekAllSnapshot("PA_away").AwayStartedAt != nil {
+		t.Fatalf("esperava limpeza condicional dos estados antigos após accumulate com 0 rows")
+	}
+}
+
+func TestService_AwayEnteredAoTrocarSIDFechaAnterior(t *testing.T) {
+	repo := &fakeRepository{}
+	store := newMemoryActiveStateStore()
+	svc := NewService(repo, store)
+	userID, oldRoom, newRoom := uuid.New(), uuid.New(), uuid.New()
+	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	switchedAt := start.Add(2 * time.Minute)
+
+	if err := svc.RecordAwayEntered(context.Background(), AwayEnteredInput{
+		RoomID: oldRoom, UserID: userID, ParticipantSID: "PA_old", At: start,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordAwayEntered(context.Background(), AwayEnteredInput{
+		RoomID: newRoom, PrevRoomID: oldRoom, UserID: userID, ParticipantSID: "PA_new", At: switchedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.accumulated) != 1 || repo.accumulated[0].LiveKitParticipantSID != "PA_old" || repo.accumulated[0].Durations.AwaySeconds != 120 {
+		t.Fatalf("accumulated = %+v, want PA_old com 120s", repo.accumulated)
+	}
+	if store.peekAllSnapshot("PA_old").AwayStartedAt != nil {
+		t.Fatal("esperava away_started_at de PA_old fechado")
+	}
+	if store.peekAllSnapshot("PA_new").AwayStartedAt == nil {
+		t.Fatal("esperava away_started_at de PA_new aberto")
+	}
+	if store.awaySID[userID] != "PA_new" {
+		t.Fatalf("awaySID = %q, want PA_new", store.awaySID[userID])
+	}
+	foundPrevRoom := false
+	for _, act := range repo.activities {
+		if act.Metric == MetricAwaySeconds && act.RoomID == oldRoom && act.Value == 120 {
+			foundPrevRoom = true
+		}
+	}
+	if !foundPrevRoom {
+		t.Fatalf("esperava away_seconds=120 na sala anterior %s, got %+v", oldRoom, repo.activities)
+	}
+}
+
+func TestService_ParticipantLeftLimpaAwaySIDCondicionalmente(t *testing.T) {
+	userID := uuid.New()
+	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	repo := &fakeRepository{closeRes: CloseParticipationResult{Closed: true, UserID: userID, JoinedAt: at, LeftAt: at.Add(time.Minute)}}
+	store := newMemoryActiveStateStore()
+	svc := NewService(repo, store)
+	store.awaySID[userID] = "PA_new"
+
+	if err := svc.RecordParticipantLeft(context.Background(), ParticipantLeftInput{
+		ParticipantSID: "PA_old", At: at.Add(time.Minute), CloseSource: CloseSourceWebhook,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if store.awaySID[userID] != "PA_new" {
+		t.Fatalf("awaySID = %q, não deveria apagar SID diferente", store.awaySID[userID])
+	}
+
+	if err := svc.RecordParticipantLeft(context.Background(), ParticipantLeftInput{
+		ParticipantSID: "PA_new", At: at.Add(2 * time.Minute), CloseSource: CloseSourceWebhook,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := store.awaySID[userID]; exists {
+		t.Fatalf("esperava awaySID removido para PA_new, got %q", store.awaySID[userID])
+	}
+}
+
+func TestService_RoomFinishedDaTimeoutIndividualPorParticipante(t *testing.T) {
+	var deadlines []time.Time
+	repo := &fakeRepository{
+		openSIDsByRoomSID: map[string][]string{"RM_batch": {"PA_1", "PA_2"}},
+		closeFn: func(ctx context.Context, params CloseParticipationParams) (CloseParticipationResult, error) {
+			d, ok := ctx.Deadline()
+			if !ok {
+				t.Errorf("participante %s sem deadline", params.LiveKitParticipantSID)
+			}
+			deadlines = append(deadlines, d)
+			time.Sleep(15 * time.Millisecond)
+			return CloseParticipationResult{Closed: true, UserID: uuid.New()}, nil
+		},
+	}
+	svc := NewService(repo, newMemoryActiveStateStore())
+
+	if err := svc.RecordRoomFinished(context.Background(), RoomFinishedInput{
+		RoomSID: "RM_batch", RoomID: uuid.New(), At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(deadlines) != 2 {
+		t.Fatalf("deadlines = %d, want 2", len(deadlines))
+	}
+	if !deadlines[1].After(deadlines[0]) {
+		t.Fatalf("deadlines[1]=%v deveria ser posterior a deadlines[0]=%v (timeout individual)", deadlines[1], deadlines[0])
 	}
 }

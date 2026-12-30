@@ -66,6 +66,7 @@ func (a *voiceTrackingAdapter) OnTrackState(ctx context.Context, ev voice.TrackM
 func (a *voiceTrackingAdapter) OnAwayEntered(ctx context.Context, ev voice.TrackAwayEvent) error {
 	return a.svc.RecordAwayEntered(ctx, tracking.AwayEnteredInput{
 		RoomID:         ev.RoomID,
+		PrevRoomID:     ev.PrevRoomID,
 		UserID:         ev.UserID,
 		ParticipantSID: ev.ParticipantSID,
 		At:             ev.At,

@@ -98,16 +98,14 @@ func (s *EnterAwayService) announceAccepted(ctx context.Context, in EnterAwayInp
 		movedFrom = result.MovedFrom.String()
 	}
 	log.Printf("voice.away.entered user_id=%s room_id=%s reason=%s conn_id=%s moved_from=%s", in.UserID, in.RoomID, in.Reason, in.Owner.ConnID, movedFrom)
-	s.trackAwayEntered(ctx, in)
 
-	if err := s.events.publishCurrentAwayList(ctx, in.RoomID); err != nil {
-		return ErrVoiceStateUnavailable(err)
+	pubErr := s.events.publishCurrentAwayList(ctx, in.RoomID)
+	if pubErr == nil && result.MovedFrom != nil {
+		pubErr = s.events.publishCurrentAwayList(ctx, *result.MovedFrom)
 	}
-	if result.MovedFrom == nil {
-		return nil
-	}
-	if err := s.events.publishCurrentAwayList(ctx, *result.MovedFrom); err != nil {
-		return ErrVoiceStateUnavailable(err)
+	s.trackAwayEntered(ctx, in, result.MovedFrom)
+	if pubErr != nil {
+		return ErrVoiceStateUnavailable(pubErr)
 	}
 	return nil
 }
@@ -133,7 +131,7 @@ func (s *EnterAwayService) releaseOrphan(ctx context.Context, in EnterAwayInput,
 	return nil
 }
 
-func (s *EnterAwayService) trackAwayEntered(ctx context.Context, in EnterAwayInput) {
+func (s *EnterAwayService) trackAwayEntered(ctx context.Context, in EnterAwayInput, movedFrom *uuid.UUID) {
 	snapshot, err := s.state.Snapshot(ctx, in.RoomID)
 	if err != nil {
 		logTrackingFailure("away_snapshot", in.RoomID, "", err)
@@ -143,8 +141,13 @@ func (s *EnterAwayService) trackAwayEntered(ctx context.Context, in EnterAwayInp
 	if sid == "" {
 		return
 	}
+	var prevRoomID uuid.UUID
+	if movedFrom != nil {
+		prevRoomID = *movedFrom
+	}
 	err = s.tracker.OnAwayEntered(ctx, TrackAwayEvent{
 		RoomID:         in.RoomID,
+		PrevRoomID:     prevRoomID,
 		UserID:         in.UserID,
 		ParticipantSID: sid,
 		At:             s.now().UTC(),

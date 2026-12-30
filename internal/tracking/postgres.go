@@ -76,7 +76,7 @@ func (r *PgRepository) CloseParticipationAndRecordCopresence(ctx context.Context
 
 	leftAt := params.LeftAt.UTC()
 	row, err := q.CloseVoiceParticipation(ctx, CloseVoiceParticipationParams{
-		LeftAt:                pgtype.Timestamptz{Time: leftAt, Valid: true},
+		LeftAt:                leftAt,
 		AwaySeconds:           params.Durations.AwaySeconds,
 		ScreenShareSeconds:    params.Durations.ScreenShareSeconds,
 		CameraSeconds:         params.Durations.CameraSeconds,
@@ -91,7 +91,11 @@ func (r *PgRepository) CloseParticipationAndRecordCopresence(ctx context.Context
 		return CloseParticipationResult{}, err
 	}
 
-	if err := recordCopresence(ctx, q, row, leftAt); err != nil {
+	effectiveLeftAt := leftAt
+	if row.LeftAt.Valid {
+		effectiveLeftAt = row.LeftAt.Time.UTC()
+	}
+	if err := recordCopresence(ctx, q, row, effectiveLeftAt); err != nil {
 		return CloseParticipationResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -102,7 +106,7 @@ func (r *PgRepository) CloseParticipationAndRecordCopresence(ctx context.Context
 		LiveKitRoomID: row.LivekitRoomSid.String,
 		UserID:        row.UserID,
 		JoinedAt:      row.JoinedAt,
-		LeftAt:        leftAt,
+		LeftAt:        effectiveLeftAt,
 	}, nil
 }
 
@@ -138,13 +142,17 @@ func recordCopresence(ctx context.Context, q *Queries, departing CloseVoiceParti
 	return nil
 }
 
-func (r *PgRepository) AccumulateDurations(ctx context.Context, update DurationUpdate) error {
-	return r.queries.AccumulateParticipantDurations(ctx, AccumulateParticipantDurationsParams{
+func (r *PgRepository) AccumulateDurations(ctx context.Context, update DurationUpdate) (bool, error) {
+	rows, err := r.queries.AccumulateParticipantDurations(ctx, AccumulateParticipantDurationsParams{
 		AwaySeconds:           update.Durations.AwaySeconds,
 		ScreenShareSeconds:    update.Durations.ScreenShareSeconds,
 		CameraSeconds:         update.Durations.CameraSeconds,
 		LivekitParticipantSid: update.LiveKitParticipantSID,
 	})
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
 }
 
 func (r *PgRepository) ListOpenParticipationSIDsByRoomSID(ctx context.Context, roomSID string) ([]string, error) {
@@ -157,7 +165,7 @@ func (r *PgRepository) ListOpenParticipationSIDsByRoomID(ctx context.Context, ro
 
 func (r *PgRepository) CloseRoomSession(ctx context.Context, roomSID string, endedAt time.Time, reason string) error {
 	return r.queries.CloseVoiceRoomSession(ctx, CloseVoiceRoomSessionParams{
-		EndedAt:        pgtype.Timestamptz{Time: endedAt.UTC(), Valid: true},
+		EndedAt:        endedAt.UTC(),
 		CloseReason:    pgtype.Text{String: reason, Valid: reason != ""},
 		LivekitRoomSid: roomSID,
 	})
@@ -165,7 +173,7 @@ func (r *PgRepository) CloseRoomSession(ctx context.Context, roomSID string, end
 
 func (r *PgRepository) CloseOpenRoomSessionsByRoomID(ctx context.Context, roomID uuid.UUID, endedAt time.Time, reason string) error {
 	return r.queries.CloseOpenVoiceRoomSessionsByRoomID(ctx, CloseOpenVoiceRoomSessionsByRoomIDParams{
-		EndedAt:     pgtype.Timestamptz{Time: endedAt.UTC(), Valid: true},
+		EndedAt:     endedAt.UTC(),
 		CloseReason: pgtype.Text{String: reason, Valid: reason != ""},
 		RoomID:      pgtype.UUID{Bytes: roomID, Valid: roomID != uuid.Nil},
 	})

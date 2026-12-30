@@ -142,6 +142,15 @@ func TestRegisterService_Execute_TimezoneValidation(t *testing.T) {
 		Username: "luand", Password: "secret123", Email: "luan@example.com", InviteCode: "invite", Timezone: "Local",
 	})
 	assertStatus(t, err, http.StatusBadRequest)
+
+	if _, err := svc.Execute(context.Background(), RegisterInput{
+		Username: "luand", Password: "secret123", Email: "luan@example.com", InviteCode: "invite", Timezone: "   ",
+	}); err != nil {
+		t.Fatalf("Execute() erro inesperado para whitespace timezone: %v", err)
+	}
+	if got.Timezone != "UTC" {
+		t.Errorf("timezone whitespace = %q, want UTC", got.Timezone)
+	}
 }
 
 func TestRegisterService_Execute_CreateUserFailure(t *testing.T) {

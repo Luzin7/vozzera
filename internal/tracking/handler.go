@@ -37,6 +37,7 @@ func RegisterHandlers(mux *http.ServeMux, deps HandlerDeps) {
 }
 
 func (h *Handler) handleUpdateTimezone(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "Não autenticado", http.StatusUnauthorized)
@@ -56,11 +57,11 @@ func (h *Handler) handleUpdateTimezone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "private, no-store")
 	httpx.WriteJSON(w, http.StatusOK, UpdateTimezoneResponse{Timezone: tz})
 }
 
 func (h *Handler) handleAppOpen(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "Não autenticado", http.StatusUnauthorized)
@@ -80,6 +81,5 @@ func (h *Handler) handleAppOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "private, no-store")
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }

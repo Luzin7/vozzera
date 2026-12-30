@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const accumulateParticipantDurations = `-- name: AccumulateParticipantDurations :exec
+const accumulateParticipantDurations = `-- name: AccumulateParticipantDurations :execrows
 UPDATE voice_participation_sessions
 SET away_seconds = away_seconds + $1::integer,
     screen_share_seconds = screen_share_seconds + $2::integer,
@@ -29,19 +29,22 @@ type AccumulateParticipantDurationsParams struct {
 	LivekitParticipantSid string `json:"livekit_participant_sid"`
 }
 
-func (q *Queries) AccumulateParticipantDurations(ctx context.Context, arg AccumulateParticipantDurationsParams) error {
-	_, err := q.db.Exec(ctx, accumulateParticipantDurations,
+func (q *Queries) AccumulateParticipantDurations(ctx context.Context, arg AccumulateParticipantDurationsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, accumulateParticipantDurations,
 		arg.AwaySeconds,
 		arg.ScreenShareSeconds,
 		arg.CameraSeconds,
 		arg.LivekitParticipantSid,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const closeOpenVoiceRoomSessionsByRoomID = `-- name: CloseOpenVoiceRoomSessionsByRoomID :exec
 UPDATE voice_room_sessions
-SET ended_at = $1,
+SET ended_at = GREATEST(started_at, $1::timestamptz),
     duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::integer),
     close_reason = $2
 WHERE room_id = $3
@@ -49,9 +52,9 @@ WHERE room_id = $3
 `
 
 type CloseOpenVoiceRoomSessionsByRoomIDParams struct {
-	EndedAt     pgtype.Timestamptz `json:"ended_at"`
-	CloseReason pgtype.Text        `json:"close_reason"`
-	RoomID      pgtype.UUID        `json:"room_id"`
+	EndedAt     time.Time   `json:"ended_at"`
+	CloseReason pgtype.Text `json:"close_reason"`
+	RoomID      pgtype.UUID `json:"room_id"`
 }
 
 func (q *Queries) CloseOpenVoiceRoomSessionsByRoomID(ctx context.Context, arg CloseOpenVoiceRoomSessionsByRoomIDParams) error {
@@ -61,7 +64,7 @@ func (q *Queries) CloseOpenVoiceRoomSessionsByRoomID(ctx context.Context, arg Cl
 
 const closeVoiceParticipation = `-- name: CloseVoiceParticipation :one
 UPDATE voice_participation_sessions
-SET left_at = $1,
+SET left_at = GREATEST(joined_at, $1::timestamptz),
     duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - joined_at))::integer),
     away_seconds = away_seconds + $2::integer,
     screen_share_seconds = screen_share_seconds + $3::integer,
@@ -74,13 +77,13 @@ RETURNING id, livekit_room_sid, user_id, joined_at, left_at
 `
 
 type CloseVoiceParticipationParams struct {
-	LeftAt                pgtype.Timestamptz `json:"left_at"`
-	AwaySeconds           int32              `json:"away_seconds"`
-	ScreenShareSeconds    int32              `json:"screen_share_seconds"`
-	CameraSeconds         int32              `json:"camera_seconds"`
-	MutedSeconds          int32              `json:"muted_seconds"`
-	CloseSource           pgtype.Text        `json:"close_source"`
-	LivekitParticipantSid string             `json:"livekit_participant_sid"`
+	LeftAt                time.Time   `json:"left_at"`
+	AwaySeconds           int32       `json:"away_seconds"`
+	ScreenShareSeconds    int32       `json:"screen_share_seconds"`
+	CameraSeconds         int32       `json:"camera_seconds"`
+	MutedSeconds          int32       `json:"muted_seconds"`
+	CloseSource           pgtype.Text `json:"close_source"`
+	LivekitParticipantSid string      `json:"livekit_participant_sid"`
 }
 
 type CloseVoiceParticipationRow struct {
@@ -114,7 +117,7 @@ func (q *Queries) CloseVoiceParticipation(ctx context.Context, arg CloseVoicePar
 
 const closeVoiceRoomSession = `-- name: CloseVoiceRoomSession :exec
 UPDATE voice_room_sessions
-SET ended_at = $1,
+SET ended_at = GREATEST(started_at, $1::timestamptz),
     duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - started_at))::integer),
     close_reason = $2
 WHERE livekit_room_sid = $3
@@ -122,9 +125,9 @@ WHERE livekit_room_sid = $3
 `
 
 type CloseVoiceRoomSessionParams struct {
-	EndedAt        pgtype.Timestamptz `json:"ended_at"`
-	CloseReason    pgtype.Text        `json:"close_reason"`
-	LivekitRoomSid string             `json:"livekit_room_sid"`
+	EndedAt        time.Time   `json:"ended_at"`
+	CloseReason    pgtype.Text `json:"close_reason"`
+	LivekitRoomSid string      `json:"livekit_room_sid"`
 }
 
 func (q *Queries) CloseVoiceRoomSession(ctx context.Context, arg CloseVoiceRoomSessionParams) error {
@@ -249,12 +252,14 @@ func (q *Queries) ListOpenParticipationSIDsByRoomSID(ctx context.Context, liveki
 }
 
 const listOpenPeerParticipations = `-- name: ListOpenPeerParticipations :many
-SELECT user_id, joined_at
+SELECT user_id, MIN(joined_at)::timestamptz AS joined_at
 FROM voice_participation_sessions
 WHERE livekit_room_sid = $1
   AND user_id <> $2
   AND left_at IS NULL
   AND joined_at < $3::timestamptz
+GROUP BY user_id
+ORDER BY user_id
 `
 
 type ListOpenPeerParticipationsParams struct {

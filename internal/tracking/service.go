@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	trackingTimeout = 2 * time.Second
+	trackingTimeout         = 2 * time.Second
+	maxBatchTrackingTimeout = 30 * time.Second
 
 	OpenSourceWebhook = "webhook"
 	OpenSourceHydrate = "hydrate"
@@ -102,6 +103,7 @@ type TrackStateInput struct {
 
 type AwayEnteredInput struct {
 	RoomID         uuid.UUID
+	PrevRoomID     uuid.UUID
 	UserID         uuid.UUID
 	ParticipantSID string
 	At             time.Time
@@ -190,9 +192,9 @@ func (s *Service) recordParticipantLeft(ctx context.Context, in ParticipantLeftI
 	}
 
 	at := normalizedTime(in.At, s.now)
-	snap, err := s.states.PeekAll(ctx, in.ParticipantSID)
+	snap, err := s.states.PopAll(ctx, in.ParticipantSID)
 	if err != nil {
-		log.Printf("tracking.error level=error step=peek_state event_type=participant_left room_id=%s room_sid=%s sid=%s err=%q", in.RoomID, in.RoomSID, in.ParticipantSID, err)
+		log.Printf("tracking.error level=error step=pop_state event_type=participant_left room_id=%s room_sid=%s sid=%s err=%q", in.RoomID, in.RoomSID, in.ParticipantSID, err)
 		return err
 	}
 	deltas := snap.DurationsAt(at)
@@ -204,16 +206,19 @@ func (s *Service) recordParticipantLeft(ctx context.Context, in ParticipantLeftI
 		CloseSource:           normalizeCloseSource(in.CloseSource),
 	})
 	if err != nil {
+		if restoreErr := s.states.RestoreAll(ctx, in.ParticipantSID, snap); restoreErr != nil {
+			log.Printf("tracking.error level=error step=restore_state event_type=%s room_id=%s room_sid=%s sid=%s err=%q", in.CloseSource, in.RoomID, in.RoomSID, in.ParticipantSID, restoreErr)
+		}
 		log.Printf("tracking.error level=error step=participant_left event_type=%s room_id=%s room_sid=%s sid=%s err=%q", in.CloseSource, in.RoomID, in.RoomSID, in.ParticipantSID, err)
 		return err
 	}
 
 	var clearErr error
-	if err := s.states.ClearAll(ctx, in.ParticipantSID); err != nil {
-		log.Printf("tracking.error level=error step=clear_state event_type=%s room_id=%s room_sid=%s sid=%s err=%q", in.CloseSource, in.RoomID, in.RoomSID, in.ParticipantSID, err)
-		clearErr = err
-	}
 	if res.Closed {
+		if _, err := s.states.DeleteAwayParticipantIfMatch(ctx, res.UserID, in.ParticipantSID); err != nil {
+			log.Printf("tracking.error level=error step=clear_away_sid event_type=%s room_id=%s room_sid=%s sid=%s err=%q", in.CloseSource, in.RoomID, in.RoomSID, in.ParticipantSID, err)
+			clearErr = err
+		}
 		s.recordClosedActivityDurations(ctx, in.RoomID, res.UserID, snap, at)
 	}
 	return clearErr
@@ -224,24 +229,29 @@ func (s *Service) RecordRoomFinished(ctx context.Context, in RoomFinishedInput) 
 		return ErrMissingRoomSID
 	}
 
-	opCtx, cancel := detachedCtx(ctx)
+	batchCtx, cancel := batchDetachedCtx(ctx)
 	defer cancel()
 
 	at := normalizedTime(in.At, s.now)
-	openSIDs, err := s.repo.ListOpenParticipationSIDsByRoomSID(opCtx, in.RoomSID)
+	listCtx, listCancel := stepCtx(batchCtx)
+	openSIDs, err := s.repo.ListOpenParticipationSIDsByRoomSID(listCtx, in.RoomSID)
+	listCancel()
 	if err != nil {
 		log.Printf("tracking.error level=error step=list_open_room_finished room_id=%s room_sid=%s err=%q", in.RoomID, in.RoomSID, err)
 		return err
 	}
 	var failures []error
 	for _, sid := range openSIDs {
-		if err := s.recordParticipantLeft(opCtx, ParticipantLeftInput{
+		partCtx, partCancel := stepCtx(batchCtx)
+		err := s.recordParticipantLeft(partCtx, ParticipantLeftInput{
 			RoomSID:        in.RoomSID,
 			RoomID:         in.RoomID,
 			ParticipantSID: sid,
 			At:             at,
 			CloseSource:    CloseSourceRoomFinished,
-		}); err != nil {
+		})
+		partCancel()
+		if err != nil {
 			log.Printf("tracking.error level=error step=close_participant_room_finished room_id=%s room_sid=%s sid=%s err=%q", in.RoomID, in.RoomSID, sid, err)
 			failures = append(failures, fmt.Errorf("participant %s: %w", sid, err))
 		}
@@ -249,7 +259,9 @@ func (s *Service) RecordRoomFinished(ctx context.Context, in RoomFinishedInput) 
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	if err := s.repo.CloseRoomSession(opCtx, in.RoomSID, at, CloseReasonRoomFinished); err != nil {
+	closeCtx, closeCancel := stepCtx(batchCtx)
+	defer closeCancel()
+	if err := s.repo.CloseRoomSession(closeCtx, in.RoomSID, at, CloseReasonRoomFinished); err != nil {
 		log.Printf("tracking.error level=error step=close_room_session room_id=%s room_sid=%s err=%q", in.RoomID, in.RoomSID, err)
 		return err
 	}
@@ -261,11 +273,13 @@ func (s *Service) RecordRoomGone(ctx context.Context, in RoomGoneInput) error {
 		return nil
 	}
 
-	opCtx, cancel := detachedCtx(ctx)
+	batchCtx, cancel := batchDetachedCtx(ctx)
 	defer cancel()
 
 	at := normalizedTime(in.At, s.now)
-	openSIDs, err := s.listOpenParticipationSIDs(opCtx, in)
+	listCtx, listCancel := stepCtx(batchCtx)
+	openSIDs, err := s.listOpenParticipationSIDs(listCtx, in)
+	listCancel()
 	if err != nil {
 		log.Printf("tracking.error level=error step=list_open_room_gone room_id=%s room_sid=%s err=%q", in.RoomID, in.RoomSID, err)
 		return err
@@ -273,13 +287,16 @@ func (s *Service) RecordRoomGone(ctx context.Context, in RoomGoneInput) error {
 	var failures []error
 	closed := 0
 	for _, sid := range openSIDs {
-		if err := s.recordParticipantLeft(opCtx, ParticipantLeftInput{
+		partCtx, partCancel := stepCtx(batchCtx)
+		err := s.recordParticipantLeft(partCtx, ParticipantLeftInput{
 			RoomSID:        in.RoomSID,
 			RoomID:         in.RoomID,
 			ParticipantSID: sid,
 			At:             at,
 			CloseSource:    CloseSourceRoomGone,
-		}); err != nil {
+		})
+		partCancel()
+		if err != nil {
 			log.Printf("tracking.error level=error step=close_participant_room_gone room_id=%s room_sid=%s sid=%s err=%q", in.RoomID, in.RoomSID, sid, err)
 			failures = append(failures, fmt.Errorf("participant %s: %w", sid, err))
 			continue
@@ -292,7 +309,9 @@ func (s *Service) RecordRoomGone(ctx context.Context, in RoomGoneInput) error {
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	if err := s.closeRoomSessionsForGone(opCtx, in, at); err != nil {
+	closeCtx, closeCancel := stepCtx(batchCtx)
+	defer closeCancel()
+	if err := s.closeRoomSessionsForGone(closeCtx, in, at); err != nil {
 		log.Printf("tracking.error level=error step=close_room_gone room_id=%s room_sid=%s err=%q", in.RoomID, in.RoomSID, err)
 		return err
 	}
@@ -318,7 +337,7 @@ func (s *Service) ReconcileRoom(ctx context.Context, in ReconcileRoomInput) (int
 		return 0, nil
 	}
 
-	opCtx, cancel := detachedCtx(ctx)
+	batchCtx, cancel := batchDetachedCtx(ctx)
 	defer cancel()
 
 	at := normalizedTime(in.At, s.now)
@@ -327,7 +346,8 @@ func (s *Service) ReconcileRoom(ctx context.Context, in ReconcileRoomInput) (int
 	var failures []error
 	for _, p := range in.Participants {
 		activeSIDs[p.SID] = struct{}{}
-		if err := s.recordParticipantJoined(opCtx, ParticipantJoinedInput{
+		joinCtx, joinCancel := stepCtx(batchCtx)
+		err := s.recordParticipantJoined(joinCtx, ParticipantJoinedInput{
 			RoomSID:          in.RoomSID,
 			RoomID:           in.RoomID,
 			ParticipantSID:   p.SID,
@@ -336,13 +356,17 @@ func (s *Service) ReconcileRoom(ctx context.Context, in ReconcileRoomInput) (int
 			RoomCreatedAt:    in.RoomCreatedAt,
 			PeakParticipants: peak,
 			OpenSource:       OpenSourceHydrate,
-		}); err != nil {
+		})
+		joinCancel()
+		if err != nil {
 			log.Printf("tracking.error level=error step=reconcile_join room_id=%s room_sid=%s sid=%s err=%q", in.RoomID, in.RoomSID, p.SID, err)
 			failures = append(failures, fmt.Errorf("join %s: %w", p.SID, err))
 		}
 	}
 
-	openSIDs, err := s.repo.ListOpenParticipationSIDsByRoomSID(opCtx, in.RoomSID)
+	listCtx, listCancel := stepCtx(batchCtx)
+	openSIDs, err := s.repo.ListOpenParticipationSIDsByRoomSID(listCtx, in.RoomSID)
+	listCancel()
 	if err != nil {
 		log.Printf("tracking.error level=error step=reconcile_list_open room_id=%s room_sid=%s err=%q", in.RoomID, in.RoomSID, err)
 		return 0, errors.Join(append(failures, err)...)
@@ -353,13 +377,16 @@ func (s *Service) ReconcileRoom(ctx context.Context, in ReconcileRoomInput) (int
 		if _, alive := activeSIDs[sid]; alive {
 			continue
 		}
-		if err := s.recordParticipantLeft(opCtx, ParticipantLeftInput{
+		leaveCtx, leaveCancel := stepCtx(batchCtx)
+		err := s.recordParticipantLeft(leaveCtx, ParticipantLeftInput{
 			RoomSID:        in.RoomSID,
 			RoomID:         in.RoomID,
 			ParticipantSID: sid,
 			At:             at,
 			CloseSource:    CloseSourceHydrate,
-		}); err != nil {
+		})
+		leaveCancel()
+		if err != nil {
 			log.Printf("tracking.error level=error step=reconcile_leave room_id=%s room_sid=%s sid=%s err=%q", in.RoomID, in.RoomSID, sid, err)
 			failures = append(failures, fmt.Errorf("leave %s: %w", sid, err))
 			continue
@@ -399,16 +426,24 @@ func (s *Service) RecordTrackState(ctx context.Context, in TrackStateInput) erro
 		})
 	}
 
-	startedAt, existed, err := s.states.StopState(opCtx, in.ParticipantSID, field, at)
+	startedAt, existed, err := s.states.PeekState(opCtx, in.ParticipantSID, field)
 	if err != nil || !existed {
 		return err
 	}
 	deltas := durationForField(field, elapsedSeconds(&startedAt, at))
-	if err := s.repo.AccumulateDurations(opCtx, DurationUpdate{LiveKitParticipantSID: in.ParticipantSID, Durations: deltas}); err != nil {
+	updated, err := s.repo.AccumulateDurations(opCtx, DurationUpdate{LiveKitParticipantSID: in.ParticipantSID, Durations: deltas})
+	if err != nil {
 		log.Printf("tracking.error level=error step=accumulate_durations event_type=track_state metric=%s room_id=%s sid=%s err=%q", secondsMetric, in.RoomID, in.ParticipantSID, err)
 		return err
 	}
-	s.recordActivitySpan(opCtx, in.RoomID, in.UserID, secondsMetric, startedAt, at)
+	deleted, err := s.states.DeleteStateIfMatch(opCtx, in.ParticipantSID, field, startedAt)
+	if err != nil {
+		log.Printf("tracking.error level=error step=delete_state event_type=track_state metric=%s room_id=%s sid=%s err=%q", secondsMetric, in.RoomID, in.ParticipantSID, err)
+		return err
+	}
+	if updated && deleted {
+		s.recordActivitySpan(opCtx, in.RoomID, in.UserID, secondsMetric, startedAt, at)
+	}
 	return nil
 }
 
@@ -421,8 +456,21 @@ func (s *Service) RecordAwayEntered(ctx context.Context, in AwayEnteredInput) er
 	defer cancel()
 
 	at := normalizedTime(in.At, s.now)
-	if err := s.states.SetAwayParticipant(opCtx, in.UserID, in.ParticipantSID); err != nil {
+	prevRoomID := in.PrevRoomID
+	if prevRoomID == uuid.Nil {
+		prevRoomID = in.RoomID
+	}
+	if err := s.closeCurrentAwayIfDifferent(opCtx, prevRoomID, in.UserID, in.ParticipantSID, at); err != nil {
 		return err
+	}
+	prevSID, hadPrev, err := s.states.SwapAwayParticipant(opCtx, in.UserID, in.ParticipantSID)
+	if err != nil {
+		return err
+	}
+	if hadPrev && prevSID != in.ParticipantSID {
+		if err := s.closeAwayState(opCtx, prevRoomID, in.UserID, prevSID, at); err != nil {
+			log.Printf("tracking.error level=warn step=close_prev_away room_id=%s prev_sid=%s sid=%s err=%q", prevRoomID, prevSID, in.ParticipantSID, err)
+		}
 	}
 	set, err := s.states.StartState(opCtx, in.ParticipantSID, FieldAwayStartedAt, at)
 	if err != nil || !set {
@@ -445,21 +493,46 @@ func (s *Service) RecordAwayEnded(ctx context.Context, in AwayEndedInput) error 
 	opCtx, cancel := detachedCtx(ctx)
 	defer cancel()
 
-	sid, ok, err := s.states.PopAwayParticipant(opCtx, in.UserID)
+	sid, ok, err := s.states.PeekAwayParticipant(opCtx, in.UserID)
 	if err != nil || !ok {
 		return err
 	}
 	at := normalizedTime(in.At, s.now)
-	startedAt, existed, err := s.states.StopState(opCtx, sid, FieldAwayStartedAt, at)
-	if err != nil || !existed {
+	return s.closeAwayState(opCtx, in.RoomID, in.UserID, sid, at)
+}
+
+func (s *Service) closeCurrentAwayIfDifferent(ctx context.Context, prevRoomID, userID uuid.UUID, nextSID string, at time.Time) error {
+	prevSID, ok, err := s.states.PeekAwayParticipant(ctx, userID)
+	if err != nil || !ok || prevSID == nextSID {
 		return err
+	}
+	return s.closeAwayState(ctx, prevRoomID, userID, prevSID, at)
+}
+
+func (s *Service) closeAwayState(ctx context.Context, roomID, userID uuid.UUID, sid string, at time.Time) error {
+	startedAt, existed, err := s.states.PeekState(ctx, sid, FieldAwayStartedAt)
+	if err != nil {
+		return err
+	}
+	if !existed {
+		_, delErr := s.states.DeleteAwayParticipantIfMatch(ctx, userID, sid)
+		return delErr
 	}
 	deltas := DurationDeltas{AwaySeconds: elapsedSeconds(&startedAt, at)}
-	if err := s.repo.AccumulateDurations(opCtx, DurationUpdate{LiveKitParticipantSID: sid, Durations: deltas}); err != nil {
-		log.Printf("tracking.error level=error step=accumulate_durations event_type=away_ended metric=%s room_id=%s sid=%s err=%q", MetricAwaySeconds, in.RoomID, sid, err)
+	updated, err := s.repo.AccumulateDurations(ctx, DurationUpdate{LiveKitParticipantSID: sid, Durations: deltas})
+	if err != nil {
+		log.Printf("tracking.error level=error step=accumulate_durations event_type=away_ended metric=%s room_id=%s sid=%s err=%q", MetricAwaySeconds, roomID, sid, err)
 		return err
 	}
-	s.recordActivitySpan(opCtx, in.RoomID, in.UserID, MetricAwaySeconds, startedAt, at)
+	deleted, stateErr := s.states.DeleteStateIfMatch(ctx, sid, FieldAwayStartedAt, startedAt)
+	_, awayErr := s.states.DeleteAwayParticipantIfMatch(ctx, userID, sid)
+	if stateErr != nil || awayErr != nil {
+		log.Printf("tracking.error level=error step=delete_away_state room_id=%s sid=%s state_err=%v away_err=%v", roomID, sid, stateErr, awayErr)
+		return errors.Join(stateErr, awayErr)
+	}
+	if updated && deleted {
+		s.recordActivitySpan(ctx, roomID, userID, MetricAwaySeconds, startedAt, at)
+	}
 	return nil
 }
 
@@ -526,6 +599,14 @@ func (s *Service) recordActivitySpan(ctx context.Context, roomID, userID uuid.UU
 
 func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), trackingTimeout)
+}
+
+func batchDetachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), maxBatchTrackingTimeout)
+}
+
+func stepCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, trackingTimeout)
 }
 
 func normalizedTime(at time.Time, now func() time.Time) time.Time {
