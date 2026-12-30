@@ -26,7 +26,7 @@ type fakeRepo struct {
 	consumePasswordResetToken         func(context.Context, string) (uuid.UUID, error)
 	cleanupExpiredPasswordResetTokens func(context.Context) error
 	getSessionByID                    func(context.Context, uuid.UUID) (GetSessionByIDRow, error)
-	touchSession                      func(context.Context, TouchSessionParams) error
+	touchSession                      func(context.Context, TouchSessionParams) (int64, error)
 	updateProfile                     func(context.Context, UpdateProfileParams) (UpdateProfileRow, error)
 	displayNameMatchesOtherUsername   func(context.Context, DisplayNameMatchesOtherUsernameParams) (bool, error)
 }
@@ -131,26 +131,26 @@ func (f *fakeRepo) GetSessionByID(ctx context.Context, id uuid.UUID) (GetSession
 	return f.getSessionByID(ctx, id)
 }
 
-func (f *fakeRepo) TouchSession(ctx context.Context, arg TouchSessionParams) error {
+func (f *fakeRepo) TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error) {
 	if f.getSessionByID == nil {
-		return errors.New("getSessionByID não configurado")
+		return 0, errors.New("getSessionByID não configurado")
 	}
 
 	session, err := f.getSessionByID(ctx, arg.ID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	if time.Now().After(session.ExpiresAt) {
-		return ErrSessionExpired()
+		return 0, ErrSessionExpired()
 	}
 
 	if time.Until(arg.ExpiresAt) < 0 {
-		return ErrTouchSession(errors.New("nova data de expiração deve ser maior que a atual"))
+		return 0, ErrTouchSession(errors.New("nova data de expiração deve ser maior que a atual"))
 	}
 
 	if f.touchSession == nil {
-		return errors.New("touchSession não configurado")
+		return 0, errors.New("touchSession não configurado")
 	}
 
 	return f.touchSession(ctx, arg)

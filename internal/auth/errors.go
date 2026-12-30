@@ -67,6 +67,10 @@ func (e *SessionInvalidError) Unwrap() error {
 	return e.Err
 }
 
+func (e *SessionInvalidError) IsSessionInvalid() bool {
+	return true
+}
+
 func ErrSessionInvalid(cause error) error {
 	return &SessionInvalidError{
 		Err: httpx.Wrapf(http.StatusUnauthorized, "Sessão expirada", cause),
