@@ -7,7 +7,10 @@ import (
 	"github.com/livekit/protocol/livekit"
 )
 
-const roomDepartureTimeoutSeconds uint32 = 300
+const (
+	roomDepartureTimeoutSeconds uint32 = 300
+	tokenValidity                      = 30 * time.Minute
+)
 
 type TokenIssuer struct {
 	apiKey    string
@@ -27,11 +30,17 @@ func (ti *TokenIssuer) IssueToken(identity, room, displayName string) (string, e
 		RoomJoin: true,
 		Room:     room,
 	}
+	grant.SetCanPublishSources([]livekit.TrackSource{
+		livekit.TrackSource_CAMERA,
+		livekit.TrackSource_MICROPHONE,
+		livekit.TrackSource_SCREEN_SHARE,
+		livekit.TrackSource_SCREEN_SHARE_AUDIO,
+	})
 	at.SetVideoGrant(grant).
 		SetRoomConfig(&livekit.RoomConfiguration{DepartureTimeout: roomDepartureTimeoutSeconds}).
 		SetIdentity(identity).
 		SetName(displayName).
-		SetValidFor(6 * time.Hour)
+		SetValidFor(tokenValidity)
 
 	return at.ToJWT()
 }

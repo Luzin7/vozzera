@@ -3,11 +3,14 @@ package voice
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/Luzin7/vozzera-backend/internal/shared/httpx"
 	"github.com/google/uuid"
 	"github.com/livekit/protocol/auth"
+	"github.com/livekit/protocol/livekit"
 )
 
 type fakeAccess struct {
@@ -82,6 +85,39 @@ func TestTokenIssuer_IssueToken_CarregaDepartureTimeoutExplicito(t *testing.T) {
 
 	if got := claims.GetRoomConfiguration().GetDepartureTimeout(); got != 300 {
 		t.Errorf("departure timeout do token = %d, want 300", got)
+	}
+}
+
+func TestTokenIssuer_IssueToken_ValidadeERestricaoDeFontes(t *testing.T) {
+	token, err := NewTokenIssuer("key", "secret").IssueToken("user", "sala", "alice")
+	if err != nil {
+		t.Fatalf("IssueToken erro: %v", err)
+	}
+
+	verifier, err := auth.ParseAPIToken(token)
+	if err != nil {
+		t.Fatalf("ParseAPIToken erro: %v", err)
+	}
+	registered, claims, err := verifier.Verify("secret")
+	if err != nil {
+		t.Fatalf("Verify erro: %v", err)
+	}
+
+	if got := registered.ExpiresAt.Sub(registered.IssuedAt.Time); got != 30*time.Minute {
+		t.Errorf("validade do token = %v, want %v", got, 30*time.Minute)
+	}
+
+	gotSources := claims.Video.GetCanPublishSources()
+	wantSources := []livekit.TrackSource{
+		livekit.TrackSource_CAMERA,
+		livekit.TrackSource_MICROPHONE,
+		livekit.TrackSource_SCREEN_SHARE,
+		livekit.TrackSource_SCREEN_SHARE_AUDIO,
+	}
+	slices.Sort(gotSources)
+	slices.Sort(wantSources)
+	if !slices.Equal(gotSources, wantSources) {
+		t.Errorf("fontes publicáveis = %v, want %v", gotSources, wantSources)
 	}
 }
 
