@@ -95,7 +95,7 @@ func writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
 		http.Error(w, "Token inválido", http.StatusUnauthorized)
 		return
 	}
-	log.Printf("auth.authenticate_session level=error path=%s err=%q", r.URL.Path, err)
+	log.Printf("auth.authenticate_session level=error path=%q err=%q", r.URL.Path, err)
 	http.Error(w, "Serviço temporariamente indisponível", http.StatusServiceUnavailable)
 }
 

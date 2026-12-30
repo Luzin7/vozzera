@@ -62,7 +62,7 @@ WHERE s.id = $1;
 -- name: ListActiveSessionIDs :many
 SELECT id FROM sessions WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND expires_at > NOW();
 
--- name: TouchSession :exec
+-- name: TouchSession :execrows
 UPDATE sessions
 SET expires_at = $2
 WHERE id = $1 AND expires_at < $2;

@@ -22,7 +22,7 @@ type Repository interface {
 	ConsumePasswordResetToken(ctx context.Context, tokenHash string) (uuid.UUID, error)
 	CleanupExpiredPasswordResetTokens(ctx context.Context) error
 	GetSessionByID(ctx context.Context, id uuid.UUID) (GetSessionByIDRow, error)
-	TouchSession(ctx context.Context, arg TouchSessionParams) error
+	TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error)
 }
 
 type Transactor interface {

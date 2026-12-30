@@ -17,14 +17,14 @@ import (
 type stubAuthRepo struct {
 	auth.Repository
 	getSession   func(context.Context, uuid.UUID) (auth.GetSessionByIDRow, error)
-	touchSession func(context.Context, auth.TouchSessionParams) error
+	touchSession func(context.Context, auth.TouchSessionParams) (int64, error)
 }
 
 func (r *stubAuthRepo) GetSessionByID(ctx context.Context, id uuid.UUID) (auth.GetSessionByIDRow, error) {
 	return r.getSession(ctx, id)
 }
 
-func (r *stubAuthRepo) TouchSession(ctx context.Context, arg auth.TouchSessionParams) error {
+func (r *stubAuthRepo) TouchSession(ctx context.Context, arg auth.TouchSessionParams) (int64, error) {
 	return r.touchSession(ctx, arg)
 }
 
@@ -42,6 +42,7 @@ func serveAuthed(handler func(http.Handler) http.Handler, cookieValue string) *h
 
 func TestNewAuthMiddleware_WithinTouchWindowRefreshesCookie(t *testing.T) {
 	sessionID := uuid.New()
+	ttl := 2 * time.Hour
 	touched := false
 	repo := &stubAuthRepo{
 		getSession: func(context.Context, uuid.UUID) (auth.GetSessionByIDRow, error) {
@@ -53,13 +54,13 @@ func TestNewAuthMiddleware_WithinTouchWindowRefreshesCookie(t *testing.T) {
 				ExpiresAt: time.Now().Add(30 * time.Minute),
 			}, nil
 		},
-		touchSession: func(context.Context, auth.TouchSessionParams) error {
+		touchSession: func(context.Context, auth.TouchSessionParams) (int64, error) {
 			touched = true
-			return nil
+			return 1, nil
 		},
 	}
 
-	mw := newAuthMiddleware(auth.NewSessionAuthenticator(repo, time.Hour, 2*time.Hour))
+	mw := newAuthMiddleware(auth.NewSessionAuthenticator(repo, time.Hour, ttl))
 	w := serveAuthed(mw, sessionID.String())
 
 	if w.Code != http.StatusOK {
@@ -79,8 +80,10 @@ func TestNewAuthMiddleware_WithinTouchWindowRefreshesCookie(t *testing.T) {
 	if refreshed.Name != httpx.SessionCookieName || refreshed.Value != sessionID.String() {
 		t.Errorf("cookie inesperado: %+v", refreshed)
 	}
-	if refreshed.MaxAge < int((2*time.Hour - time.Minute).Seconds()) {
-		t.Errorf("MaxAge = %d, esperado próximo de %d", refreshed.MaxAge, int((2 * time.Hour).Seconds()))
+	minMaxAge := int((ttl - 2*time.Second).Seconds())
+	maxMaxAge := int(ttl.Seconds())
+	if refreshed.MaxAge < minMaxAge || refreshed.MaxAge > maxMaxAge {
+		t.Errorf("MaxAge = %d, esperado entre %d e %d", refreshed.MaxAge, minMaxAge, maxMaxAge)
 	}
 	if !refreshed.HttpOnly || !refreshed.Secure || refreshed.SameSite != http.SameSiteNoneMode || !refreshed.Partitioned {
 		t.Errorf("atributos do cookie não batem com login: %+v", refreshed)
@@ -99,9 +102,9 @@ func TestNewAuthMiddleware_OutsideTouchWindowDoesNotEmitSetCookie(t *testing.T) 
 				ExpiresAt: time.Now().Add(90 * time.Minute),
 			}, nil
 		},
-		touchSession: func(context.Context, auth.TouchSessionParams) error {
+		touchSession: func(context.Context, auth.TouchSessionParams) (int64, error) {
 			t.Fatal("TouchSession não deveria ser chamado fora da janela")
-			return nil
+			return 0, nil
 		},
 	}
 
@@ -134,8 +137,8 @@ func TestNewAuthMiddleware_TransientDBErrorsReturn503WithoutClearingCookie(t *te
 					ExpiresAt: time.Now().Add(30 * time.Minute),
 				}, nil
 			},
-			touchSession: func(context.Context, auth.TouchSessionParams) error {
-				return errors.New("connection reset by peer")
+			touchSession: func(context.Context, auth.TouchSessionParams) (int64, error) {
+				return 0, errors.New("connection reset by peer")
 			},
 		},
 	}

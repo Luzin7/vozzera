@@ -468,7 +468,7 @@ func (q *Queries) TotalUsers(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const touchSession = `-- name: TouchSession :exec
+const touchSession = `-- name: TouchSession :execrows
 UPDATE sessions
 SET expires_at = $2
 WHERE id = $1 AND expires_at < $2
@@ -479,9 +479,12 @@ type TouchSessionParams struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
-	_, err := q.db.Exec(ctx, touchSession, arg.ID, arg.ExpiresAt)
-	return err
+func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchSession, arg.ID, arg.ExpiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateProfile = `-- name: UpdateProfile :one
