@@ -5,34 +5,19 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Luzin7/vozzera-backend/internal/shared/storage"
+	"github.com/Luzin7/vozzera-backend/internal/shared/messaging"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var ErrAttachmentInvalid = errors.New("anexo inválido ou indisponível")
 
-type AttachmentPayload struct {
-	ID           uuid.UUID `json:"id"`
-	ContentType  string    `json:"content_type"`
-	SizeBytes    int64     `json:"size_bytes"`
-	URL          string    `json:"url"`
-	URLExpiresAt time.Time `json:"url_expires_at"`
-}
-type AttachmentSigner interface {
-	PresignGet(context.Context, string, time.Duration) (storage.SignedURL, error)
-}
+type AttachmentPayload = messaging.AttachmentPayload
+type AttachmentSigner = messaging.AttachmentSigner
 
 func validateAttachmentIDs(ids []uuid.UUID) error {
-	if len(ids) > 10 {
+	if err := messaging.ValidateAttachmentIDs(ids); err != nil {
 		return ErrAttachmentInvalid
-	}
-	seen := map[uuid.UUID]bool{}
-	for _, id := range ids {
-		if id == uuid.Nil || seen[id] {
-			return ErrAttachmentInvalid
-		}
-		seen[id] = true
 	}
 	return nil
 }

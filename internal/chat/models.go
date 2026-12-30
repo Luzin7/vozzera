@@ -28,6 +28,35 @@ type Attachment struct {
 	SizeBytes   int64       `json:"size_bytes"`
 	MessageID   pgtype.UUID `json:"message_id"`
 	CreatedAt   time.Time   `json:"created_at"`
+	DmMessageID pgtype.UUID `json:"dm_message_id"`
+}
+
+type DmConversation struct {
+	ID            uuid.UUID          `json:"id"`
+	UserAID       uuid.UUID          `json:"user_a_id"`
+	UserBID       uuid.UUID          `json:"user_b_id"`
+	LastMessageAt pgtype.Timestamptz `json:"last_message_at"`
+	CreatedAt     time.Time          `json:"created_at"`
+}
+
+type DmMessage struct {
+	ID               uuid.UUID          `json:"id"`
+	DmConversationID uuid.UUID          `json:"dm_conversation_id"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Content          string             `json:"content"`
+	ReplyToMessageID pgtype.UUID        `json:"reply_to_message_id"`
+	ReplyToUsername  pgtype.Text        `json:"reply_to_username"`
+	ReplyToContent   pgtype.Text        `json:"reply_to_content"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type DmMessageReaction struct {
+	MessageID uuid.UUID `json:"message_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	Emoji     string    `json:"emoji"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type Message struct {

@@ -22,6 +22,10 @@ func RoomTopic(roomID uuid.UUID) Topic {
 	return Topic("room:" + roomID.String())
 }
 
+func UserTopic(userID uuid.UUID) Topic {
+	return Topic("user:" + userID.String())
+}
+
 func RoomListTopicFor(canModerate bool) Topic {
 	if canModerate {
 		return StaffRoomListTopic

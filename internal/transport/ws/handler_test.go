@@ -19,18 +19,20 @@ import (
 const testOrigin = "https://vozzera.test"
 
 func TestConnectTopics_Member(t *testing.T) {
-	got := connectTopics(httpx.UserClaims{Role: httpx.RoleUser})
+	userID := uuid.New()
+	got := connectTopics(httpx.UserClaims{UserID: userID, Role: httpx.RoleUser})
 
-	want := []realtime.Topic{realtime.GlobalPresenceTopic, realtime.MemberRoomListTopic}
+	want := []realtime.Topic{realtime.GlobalPresenceTopic, realtime.MemberRoomListTopic, realtime.UserTopic(userID)}
 	if !slices.Equal(got, want) {
 		t.Errorf("connectTopics = %v, want %v", got, want)
 	}
 }
 
 func TestConnectTopics_Staff(t *testing.T) {
-	got := connectTopics(httpx.UserClaims{Role: httpx.RoleMod})
+	userID := uuid.New()
+	got := connectTopics(httpx.UserClaims{UserID: userID, Role: httpx.RoleMod})
 
-	want := []realtime.Topic{realtime.GlobalPresenceTopic, realtime.StaffRoomListTopic}
+	want := []realtime.Topic{realtime.GlobalPresenceTopic, realtime.StaffRoomListTopic, realtime.UserTopic(userID)}
 	if !slices.Equal(got, want) {
 		t.Errorf("connectTopics = %v, want %v", got, want)
 	}

@@ -33,6 +33,10 @@ var jsonRouteRules = []pathRouteRule{
 	{method: http.MethodPost, segments: []string{"api", "voice", "token"}},
 	{method: http.MethodPost, segments: []string{"api", "push", "subscriptions"}},
 	{method: http.MethodDelete, segments: []string{"api", "push", "subscriptions"}},
+	{method: http.MethodPost, segments: []string{"api", "dms"}},
+	{method: http.MethodPatch, segments: []string{"api", "dms", pathParamSegment, "messages", pathParamSegment}},
+	{method: http.MethodPost, segments: []string{"api", "dms", pathParamSegment, "messages", pathParamSegment, "reactions"}},
+	{method: http.MethodDelete, segments: []string{"api", "dms", pathParamSegment, "messages", pathParamSegment, "reactions"}},
 }
 
 func JSONContentTypeGuard(next http.Handler) http.Handler {

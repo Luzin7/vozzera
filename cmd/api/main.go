@@ -14,6 +14,7 @@ import (
 
 	"github.com/Luzin7/vozzera-backend/internal/auth"
 	"github.com/Luzin7/vozzera-backend/internal/chat"
+	"github.com/Luzin7/vozzera-backend/internal/dm"
 	"github.com/Luzin7/vozzera-backend/internal/infra/keyvalue"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mail"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mailjet"
@@ -112,6 +113,9 @@ func main() {
 
 	authQueries := auth.New(pool)
 	chatQueries := chat.New(pool)
+	dmQueries := dm.New(pool)
+	dmAccess := dm.NewAccess(dmQueries)
+	dmTransactor := dm.NewPgTransactor(pool)
 	pushQueries := push.New(pool)
 	roomQueries := room.New(pool)
 
@@ -152,12 +156,14 @@ func main() {
 	go hub.Run()
 
 	sender := chat.NewSendMessageService(chatQueries, hub, chat.WithPushNotifier(chatPushNotifier))
+	dmSender := dm.NewSendMessageService(dmQueries, hub, dm.WithTransactor(dmTransactor))
 	profileNotifier := auth.NewProfileBroadcaster(authQueries, hub)
 	avatarHandler := auth.NewAvatarHandler(nil, nil, nil, nil, profileNotifier)
 	var imageHandler http.Handler = upload.NewHandler(nil, nil, 0, 0)
 	var imageSigner chat.AttachmentSigner
 	var imageCleaner *upload.Cleaner
 	var attachmentCleaner chat.AttachmentCleaner
+	var dmAttachmentCleaner dm.AttachmentCleaner
 	var imageReadHandler http.Handler = upload.NewReadHandler(nil, nil, nil, 0)
 	var imageCancelHandler http.Handler = upload.NewCancelHandler(nil, nil)
 	if cfg.UploadConfig.Bucket != "" {
@@ -170,9 +176,13 @@ func main() {
 		imageSigner = images
 		imageCleaner = upload.NewCleaner(pool, images)
 		attachmentCleaner = imageCleaner
-		imageReadHandler = upload.NewReadHandler(upload.New(pool), room.NewAccess(roomQueries), images, cfg.UploadConfig.ViewTTL)
+		dmAttachmentCleaner = imageCleaner
+		readHandler := upload.NewReadHandler(upload.New(pool), room.NewAccess(roomQueries), images, cfg.UploadConfig.ViewTTL)
+		readHandler.ConfigureDMs(upload.New(pool), dmAccess)
+		imageReadHandler = readHandler
 		imageCancelHandler = upload.NewCancelHandler(pool, upload.NewStorageWriter(images))
 		sender.ConfigureAttachments(chat.NewPgTransactor(pool), images, cfg.UploadConfig.ViewTTL)
+		dmSender.ConfigureAttachments(dmTransactor, images, cfg.UploadConfig.ViewTTL)
 	}
 	wsRouter := ws.NewRouter()
 
@@ -260,6 +270,8 @@ func main() {
 		"/api/voice/token":     {Limit: 30, Window: time.Minute},
 		"/api/rooms":           {Limit: 120, Window: time.Minute},
 		"/api/rooms/":          {Limit: 120, Window: time.Minute},
+		"/api/dms":             {Limit: 120, Window: time.Minute},
+		"/api/dms/":            {Limit: 120, Window: time.Minute},
 		"/api/voice/webhook":   {Limit: 120, Window: time.Minute},
 		"/api/presence":        {Limit: 60, Window: time.Minute},
 		"/api/push/":           {Limit: 30, Window: time.Minute},
@@ -302,6 +314,16 @@ func main() {
 		AuthMW:            authMw,
 	})
 
+	dm.RegisterHandlers(mux, dm.Deps{
+		Repo:              dmQueries,
+		Publisher:         hub,
+		Transactor:        dmTransactor,
+		AuthMW:            authMw,
+		AttachmentSigner:  imageSigner,
+		AttachmentTTL:     cfg.UploadConfig.ViewTTL,
+		AttachmentCleaner: dmAttachmentCleaner,
+	})
+
 	room.RegisterHandlers(mux, room.RoomDeps{
 		Repo:      roomQueries,
 		Publisher: hub,
@@ -317,6 +339,12 @@ func main() {
 		RoomSnapshots: []chat.RoomSnapshotProvider{
 			voice.NewRoomSnapshotProvider(voiceState),
 		},
+	})
+
+	dm.RegisterWSHandlers(wsRouter, dm.WSDeps{
+		Repo:      dmQueries,
+		Sender:    dmSender,
+		Publisher: hub,
 	})
 
 	recentLeaves := voice.NewRecentLeaves()
