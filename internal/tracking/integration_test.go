@@ -531,3 +531,58 @@ func TestIntegration_RestoreAllSetsTTL(t *testing.T) {
 		t.Fatalf("TTL = %v, want (0, %v]", ttl, activeStateTTL)
 	}
 }
+
+func TestIntegration_PopAndRestoreStateAndAwaySetTTLAndNoOverwrite(t *testing.T) {
+	ctx := context.Background()
+	kv := newTestValkey(t)
+	store := NewKVActiveStateStore(kv, "test-"+uuid.NewString())
+	userID := uuid.New()
+	t1 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+
+	if _, err := store.StartState(ctx, "PA_pop", FieldCameraStartedAt, t1); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.PopState(ctx, "PA_pop", FieldCameraStartedAt)
+	if err != nil || !ok || !got.Equal(t1) {
+		t.Fatalf("PopState = (%v, %v, %v), want (%v, true, nil)", got, ok, err, t1)
+	}
+	_, ok, err = store.PopState(ctx, "PA_pop", FieldCameraStartedAt)
+	if err != nil || ok {
+		t.Fatalf("second PopState = (_, %v, %v), want false, nil", ok, err)
+	}
+
+	if err := store.RestoreState(ctx, "PA_pop", FieldCameraStartedAt, t1); err != nil {
+		t.Fatal(err)
+	}
+	ttl, err := kv.TTL(ctx, store.participantKey("PA_pop")).Result()
+	if err != nil || ttl <= 0 || ttl > activeStateTTL {
+		t.Fatalf("participant TTL = %v (err=%v), want (0, %v]", ttl, err, activeStateTTL)
+	}
+	if err := store.RestoreState(ctx, "PA_pop", FieldCameraStartedAt, t2); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err = store.PeekState(ctx, "PA_pop", FieldCameraStartedAt)
+	if err != nil || !ok || !got.Equal(t1) {
+		t.Fatalf("RestoreState overwrote existing field: got (%v, %v, %v), want %v", got, ok, err, t1)
+	}
+
+	if err := store.RestoreAwayParticipant(ctx, userID, "PA_away_1"); err != nil {
+		t.Fatal(err)
+	}
+	awayTTL, err := kv.TTL(ctx, store.awaySIDKey(userID)).Result()
+	if err != nil || awayTTL <= 0 || awayTTL > activeStateTTL {
+		t.Fatalf("away TTL = %v (err=%v), want (0, %v]", awayTTL, err, activeStateTTL)
+	}
+	if err := store.RestoreAwayParticipant(ctx, userID, "PA_away_2"); err != nil {
+		t.Fatal(err)
+	}
+	sid, ok, err := store.PopAwayParticipant(ctx, userID)
+	if err != nil || !ok || sid != "PA_away_1" {
+		t.Fatalf("PopAwayParticipant = (%q, %v, %v), want (PA_away_1, true, nil)", sid, ok, err)
+	}
+	_, ok, err = store.PopAwayParticipant(ctx, userID)
+	if err != nil || ok {
+		t.Fatalf("second PopAwayParticipant = (_, %v, %v), want false, nil", ok, err)
+	}
+}

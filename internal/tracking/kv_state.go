@@ -26,10 +26,31 @@ if #vals > 0 then
 end
 return vals
 `)
-	deleteFieldIfMatchScript = redis.NewScript(`
+	popFieldScript = redis.NewScript(`
 local val = redis.call('HGET', KEYS[1], ARGV[1])
-if val == ARGV[2] then
+if val then
   redis.call('HDEL', KEYS[1], ARGV[1])
+end
+return val
+`)
+	restoreFieldScript = redis.NewScript(`
+local ttl = tonumber(ARGV[1])
+local set = redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3])
+if set == 1 or redis.call('EXISTS', KEYS[1]) == 1 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+return set
+`)
+	popKeyScript = redis.NewScript(`
+local val = redis.call('GET', KEYS[1])
+if val then
+  redis.call('DEL', KEYS[1])
+end
+return val
+`)
+	restoreKeyScript = redis.NewScript(`
+local set = redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', tonumber(ARGV[2]))
+if set then
   return 1
 end
 return 0
@@ -84,11 +105,12 @@ type DurationDeltas struct {
 
 type ActiveStateStore interface {
 	StartState(ctx context.Context, participantSID, field string, at time.Time) (bool, error)
-	PeekState(ctx context.Context, participantSID, field string) (time.Time, bool, error)
-	DeleteStateIfMatch(ctx context.Context, participantSID, field string, expected time.Time) (bool, error)
+	PopState(ctx context.Context, participantSID, field string) (time.Time, bool, error)
+	RestoreState(ctx context.Context, participantSID, field string, startedAt time.Time) error
 	PopAll(ctx context.Context, participantSID string) (ActiveStateSnapshot, error)
 	RestoreAll(ctx context.Context, participantSID string, snap ActiveStateSnapshot) error
-	PeekAwayParticipant(ctx context.Context, userID uuid.UUID) (string, bool, error)
+	PopAwayParticipant(ctx context.Context, userID uuid.UUID) (string, bool, error)
+	RestoreAwayParticipant(ctx context.Context, userID uuid.UUID, participantSID string) error
 	SwapAwayParticipant(ctx context.Context, userID uuid.UUID, participantSID string) (string, bool, error)
 	DeleteAwayParticipantIfMatch(ctx context.Context, userID uuid.UUID, expectedSID string) (bool, error)
 }
@@ -139,13 +161,25 @@ func (s *KVActiveStateStore) PeekState(ctx context.Context, participantSID, fiel
 	return startedAt, true, nil
 }
 
-func (s *KVActiveStateStore) DeleteStateIfMatch(ctx context.Context, participantSID, field string, expected time.Time) (bool, error) {
-	millis := strconv.FormatInt(expected.UTC().UnixMilli(), 10)
-	deleted, err := deleteFieldIfMatchScript.Run(ctx, s.client, []string{s.participantKey(participantSID)}, field, millis).Int64()
-	if err != nil {
-		return false, err
+func (s *KVActiveStateStore) PopState(ctx context.Context, participantSID, field string) (time.Time, bool, error) {
+	raw, err := popFieldScript.Run(ctx, s.client, []string{s.participantKey(participantSID)}, field).Text()
+	if errors.Is(err, redis.Nil) || raw == "" {
+		return time.Time{}, false, nil
 	}
-	return deleted == 1, nil
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	startedAt, err := parseMillis(raw)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return startedAt, true, nil
+}
+
+func (s *KVActiveStateStore) RestoreState(ctx context.Context, participantSID, field string, startedAt time.Time) error {
+	ttlSeconds := int64(activeStateTTL / time.Second)
+	millis := strconv.FormatInt(startedAt.UTC().UnixMilli(), 10)
+	return restoreFieldScript.Run(ctx, s.client, []string{s.participantKey(participantSID)}, ttlSeconds, field, millis).Err()
 }
 
 func (s *KVActiveStateStore) PopAll(ctx context.Context, participantSID string) (ActiveStateSnapshot, error) {
@@ -181,8 +215,8 @@ func (s *KVActiveStateStore) RestoreAll(ctx context.Context, participantSID stri
 	return restoreAllScript.Run(ctx, s.client, []string{s.participantKey(participantSID)}, args...).Err()
 }
 
-func (s *KVActiveStateStore) PeekAwayParticipant(ctx context.Context, userID uuid.UUID) (string, bool, error) {
-	sid, err := s.client.Get(ctx, s.awaySIDKey(userID)).Result()
+func (s *KVActiveStateStore) PopAwayParticipant(ctx context.Context, userID uuid.UUID) (string, bool, error) {
+	sid, err := popKeyScript.Run(ctx, s.client, []string{s.awaySIDKey(userID)}).Text()
 	if errors.Is(err, redis.Nil) || sid == "" {
 		return "", false, nil
 	}
@@ -190,6 +224,11 @@ func (s *KVActiveStateStore) PeekAwayParticipant(ctx context.Context, userID uui
 		return "", false, err
 	}
 	return sid, true, nil
+}
+
+func (s *KVActiveStateStore) RestoreAwayParticipant(ctx context.Context, userID uuid.UUID, participantSID string) error {
+	ttlSeconds := int64(activeStateTTL / time.Second)
+	return restoreKeyScript.Run(ctx, s.client, []string{s.awaySIDKey(userID)}, participantSID, ttlSeconds).Err()
 }
 
 func (s *KVActiveStateStore) SwapAwayParticipant(ctx context.Context, userID uuid.UUID, participantSID string) (string, bool, error) {

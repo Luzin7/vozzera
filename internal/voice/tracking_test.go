@@ -465,6 +465,63 @@ func TestSweepAwayService_FalhaNoTrackerLogaEMantemSucesso(t *testing.T) {
 	}
 }
 
+type blockingAwayTracker struct {
+	fakeVoiceTracker
+	calls     int
+	delay     time.Duration
+	deadlines []time.Time
+}
+
+func (t *blockingAwayTracker) OnAwayEnded(ctx context.Context, ev TrackAwayEndedEvent) error {
+	t.calls++
+	if d, ok := ctx.Deadline(); ok {
+		t.deadlines = append(t.deadlines, d)
+	}
+	select {
+	case <-time.After(t.delay):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+func TestSweepAwayService_BatchDeadlineLimitaLoopDeTracking(t *testing.T) {
+	state := newTestState()
+	roomID, _ := joinedRoom(t, state)
+	deadInstance := uuid.New()
+	for range 5 {
+		mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: uuid.New(), Username: "alice", Since: at(0), Owner: AwayOwner{InstanceID: deadInstance, ConnID: uuid.New()}})
+	}
+	tracker := &blockingAwayTracker{delay: 25 * time.Millisecond}
+	svc := NewSweepAwayService(state, &lockedPublisher{}, tracker)
+	if svc.batchTimeout != 15*time.Second {
+		t.Fatalf("batchTimeout = %v, want 15s", svc.batchTimeout)
+	}
+	svc.batchTimeout = 40 * time.Millisecond
+	buf := captureLog(t)
+
+	start := time.Now()
+	err := svc.Execute(context.Background())
+
+	if err != nil {
+		t.Fatalf("Execute erro = %v, want nil", err)
+	}
+	if tracker.calls >= 5 {
+		t.Fatalf("calls = %d, want < 5 com batch deadline de 40ms", tracker.calls)
+	}
+	if len(tracker.deadlines) != tracker.calls || len(tracker.deadlines) == 0 {
+		t.Fatalf("deadlines = %v, want %d (>0)", tracker.deadlines, tracker.calls)
+	}
+	for i, d := range tracker.deadlines {
+		if d.After(start.Add(sweepAwayTrackingTimeout + 100*time.Millisecond)) {
+			t.Fatalf("deadlines[%d] = %v excede limite de %v", i, d, sweepAwayTrackingTimeout)
+		}
+	}
+	if !strings.Contains(buf.String(), "step=away_ended_batch") || !strings.Contains(buf.String(), "remaining=") {
+		t.Fatalf("log = %q, want step=away_ended_batch com remaining=", buf.String())
+	}
+}
+
 type orderRecordingPublisher struct {
 	events *[]string
 }

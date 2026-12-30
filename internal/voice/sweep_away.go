@@ -10,22 +10,34 @@ import (
 )
 
 type SweepAwayService struct {
-	state   VoiceRoomState
-	events  *awayEvents
-	tracker Tracker
+	state        VoiceRoomState
+	events       *awayEvents
+	tracker      Tracker
+	batchTimeout time.Duration
 }
 
 func NewSweepAwayService(state VoiceRoomState, publisher realtime.Publisher, tracker Tracker) *SweepAwayService {
-	return &SweepAwayService{state: state, events: newAwayEvents(state, publisher), tracker: tracker}
+	return &SweepAwayService{
+		state:        state,
+		events:       newAwayEvents(state, publisher),
+		tracker:      tracker,
+		batchTimeout: sweepAwayTrackingBatchTimeout,
+	}
 }
 
-const sweepAwayTrackingTimeout = 2 * time.Second
+const (
+	sweepAwayTrackingTimeout      = 2 * time.Second
+	sweepAwayTrackingBatchTimeout = 15 * time.Second
+)
 
 func (s *SweepAwayService) Execute(ctx context.Context) error {
 	removed, err := s.state.SweepDeadOwners(ctx)
 	if err != nil {
 		log.Printf("voice.away.error level=error op=sweep user_id= room_id= err=%q", err)
 		return ErrVoiceStateUnavailable(err)
+	}
+	if len(removed) == 0 {
+		return nil
 	}
 
 	byRoom := make(map[uuid.UUID][]AwayEntry)
@@ -47,8 +59,15 @@ func (s *SweepAwayService) Execute(ctx context.Context) error {
 		}
 	}
 
-	for _, entry := range removed {
-		entryCtx, cancel := context.WithTimeout(ctx, sweepAwayTrackingTimeout)
+	batchCtx, batchCancel := context.WithTimeout(ctx, s.batchTimeout)
+	defer batchCancel()
+
+	for i, entry := range removed {
+		if batchCtx.Err() != nil {
+			log.Printf("voice.tracking level=warn step=away_ended_batch room_id=%s remaining=%d err=%q", entry.RoomID, len(removed)-i, batchCtx.Err())
+			break
+		}
+		entryCtx, cancel := context.WithTimeout(batchCtx, sweepAwayTrackingTimeout)
 		err := s.tracker.OnAwayEnded(entryCtx, TrackAwayEndedEvent{RoomID: entry.RoomID, UserID: entry.UserID, At: time.Now().UTC()})
 		cancel()
 		logTrackingFailure("away_ended", entry.RoomID, "", err)
