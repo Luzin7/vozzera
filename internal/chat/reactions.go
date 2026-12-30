@@ -5,18 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/messaging"
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 const (
-	maxEmojiRunes     = 10
-	maxDistinctEmojis = 20
+	maxDistinctEmojis = messaging.MaxDistinctEmojis
 
 	reactionLockTimeout      = 2 * time.Second
 	reactionStatementTimeout = 5 * time.Second
@@ -236,11 +234,11 @@ func (s *RemoveReactionService) Execute(ctx context.Context, in ReactionInput) (
 }
 
 func normalizeEmoji(raw string) (string, error) {
-	emoji := strings.TrimSpace(raw)
-	if emoji == "" {
+	emoji, err := messaging.NormalizeEmoji(raw)
+	if errors.Is(err, messaging.ErrEmptyEmoji) {
 		return "", ErrEmptyEmoji
 	}
-	if utf8.RuneCountInString(emoji) > maxEmojiRunes {
+	if errors.Is(err, messaging.ErrEmojiTooLong) {
 		return "", ErrEmojiTooLong
 	}
 	return emoji, nil

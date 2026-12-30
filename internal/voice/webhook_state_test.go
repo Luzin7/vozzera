@@ -68,9 +68,13 @@ func serveWebhook(handler *WebhookHandler, req *http.Request) int {
 	return recorder.Code
 }
 
-func newWebhookFixture(state VoiceRoomState) (*WebhookHandler, *lockedPublisher) {
+func newWebhookFixtureWithTracker(state VoiceRoomState, tracker Tracker) (*WebhookHandler, *lockedPublisher) {
 	publisher := &lockedPublisher{}
-	return NewWebhookHandler(webhookKey, webhookSecret, state, publisher, NewRecentLeaves()), publisher
+	return NewWebhookHandler(webhookKey, webhookSecret, state, publisher, NewRecentLeaves(), tracker), publisher
+}
+
+func newWebhookFixture(state VoiceRoomState) (*WebhookHandler, *lockedPublisher) {
+	return newWebhookFixtureWithTracker(state, &fakeVoiceTracker{})
 }
 
 func joinedSpec(roomID, userID uuid.UUID, sid string, createdAt int64) webhookEventSpec {

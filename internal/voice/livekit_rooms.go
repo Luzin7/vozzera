@@ -22,6 +22,7 @@ type RoomLister interface {
 }
 
 type LiveKitRoom struct {
+	SID       string
 	Name      string
 	CreatedAt time.Time
 }
@@ -73,7 +74,7 @@ func (l *LiveKitRoomLister) ListRooms(ctx context.Context) ([]LiveKitRoom, error
 
 	rooms := make([]LiveKitRoom, 0, len(response.GetRooms()))
 	for _, room := range response.GetRooms() {
-		rooms = append(rooms, LiveKitRoom{Name: room.GetName(), CreatedAt: roomCreationTime(room)})
+		rooms = append(rooms, LiveKitRoom{SID: room.GetSid(), Name: room.GetName(), CreatedAt: roomCreationTime(room)})
 	}
 	return rooms, nil
 }

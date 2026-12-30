@@ -73,11 +73,13 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
 
   deploy-render:
     needs: [migrate, build-and-push]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Trigger Render deploy hook
         env:
@@ -87,3 +89,34 @@ jobs:
           test -n "$RENDER_DEPLOY_HOOK_URL" || { echo "RENDER_DEPLOY_HOOK_URL ausente"; exit 1; }
           case "$RENDER_DEPLOY_HOOK_URL" in *\?*) ;; *) echo "RENDER_DEPLOY_HOOK_URL sem query string"; exit 1 ;; esac
           curl -fsS -X POST --max-time 30 "${RENDER_DEPLOY_HOOK_URL}&ref=${GITHUB_SHA}"
+
+      - name: Wait for deployed SHA
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          HEALTH_URL: ${{ vars.PROD_HEALTH_URL || 'https://vozzera.onrender.com/api/health' }}
+        run: |
+          set -euo pipefail
+          url="$HEALTH_URL"
+          deadline=$(( $(date +%s) + 480 ))
+          while true; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "timeout: ${url} não retornou sha=${GITHUB_SHA} em 480s" >&2
+              exit 1
+            fi
+            body="$(curl -fsS --max-time 15 "$url" 2>&1)" || {
+              echo "health request failed: ${body}" >&2
+              sleep 10
+              continue
+            }
+            if ! sha="$(printf '%s' "$body" | jq -er '.sha')"; then
+              echo "health response invalid JSON or missing sha: ${body}" >&2
+              sleep 10
+              continue
+            fi
+            if [ "$sha" = "$GITHUB_SHA" ]; then
+              echo "deployed sha ok: ${sha}"
+              exit 0
+            fi
+            echo "pending: deployed sha=${sha} expected=${GITHUB_SHA}"
+            sleep 10
+          done

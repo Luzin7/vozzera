@@ -51,27 +51,39 @@ func (q *Queries) ConsumePasswordResetToken(ctx context.Context, tokenHash strin
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (username, email, password_hash)
-VALUES ($1, $2, $3)
-RETURNING id, username, created_at
+INSERT INTO users (username, email, password_hash, timezone)
+VALUES ($1, $2, $3, $4)
+RETURNING id, username, timezone, created_at
 `
 
 type CreateUserParams struct {
 	Username     string `json:"username"`
 	Email        string `json:"email"`
 	PasswordHash string `json:"password_hash"`
+	Timezone     string `json:"timezone"`
 }
 
 type CreateUserRow struct {
 	ID        uuid.UUID          `json:"id"`
 	Username  string             `json:"username"`
+	Timezone  string             `json:"timezone"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error) {
-	row := q.db.QueryRow(ctx, createUser, arg.Username, arg.Email, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, createUser,
+		arg.Username,
+		arg.Email,
+		arg.PasswordHash,
+		arg.Timezone,
+	)
 	var i CreateUserRow
-	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Timezone,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
@@ -230,7 +242,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, password_hash, created_at, role, email, display_name, bio, status_text, avatar_key, avatar_version FROM users
+SELECT id, username, password_hash, created_at, role, email, display_name, bio, status_text, avatar_key, avatar_version, timezone FROM users
 WHERE id = $1 LIMIT 1
 `
 
@@ -249,12 +261,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.StatusText,
 		&i.AvatarKey,
 		&i.AvatarVersion,
+		&i.Timezone,
 	)
 	return i, err
 }
 
 const getUserByIdentifier = `-- name: GetUserByIdentifier :one
-SELECT id, username, password_hash, created_at, role, email, display_name, bio, status_text, avatar_key, avatar_version FROM users
+SELECT id, username, password_hash, created_at, role, email, display_name, bio, status_text, avatar_key, avatar_version, timezone FROM users
 WHERE username = $1 OR email = $2
 ORDER BY (username = $1) DESC
 LIMIT 1
@@ -280,6 +293,7 @@ func (q *Queries) GetUserByIdentifier(ctx context.Context, arg GetUserByIdentifi
 		&i.StatusText,
 		&i.AvatarKey,
 		&i.AvatarVersion,
+		&i.Timezone,
 	)
 	return i, err
 }
@@ -468,7 +482,7 @@ func (q *Queries) TotalUsers(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const touchSession = `-- name: TouchSession :exec
+const touchSession = `-- name: TouchSession :execrows
 UPDATE sessions
 SET expires_at = $2
 WHERE id = $1 AND expires_at < $2
@@ -479,9 +493,12 @@ type TouchSessionParams struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
-	_, err := q.db.Exec(ctx, touchSession, arg.ID, arg.ExpiresAt)
-	return err
+func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchSession, arg.ID, arg.ExpiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateProfile = `-- name: UpdateProfile :one

@@ -48,7 +48,42 @@ func getHealth(t *testing.T, path string, health *mail.Health) int {
 	return w.Code
 }
 
+func setBuildIdentity(t *testing.T, sha, envCommit string) {
+	t.Helper()
+
+	previousSHA := buildSHA
+	buildSHA = sha
+	t.Cleanup(func() { buildSHA = previousSHA })
+	t.Setenv("RENDER_GIT_COMMIT", envCommit)
+}
+
+func getHealthBody(t *testing.T, path string, health *mail.Health) (int, struct {
+	Status string `json:"status"`
+	Mail   string `json:"mail"`
+	SHA    string `json:"sha"`
+}) {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	registerHealthHandlers(mux, health)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+
+	var body struct {
+		Status string `json:"status"`
+		Mail   string `json:"mail"`
+		SHA    string `json:"sha"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("corpo inválido: %v", err)
+	}
+	return w.Code, body
+}
+
 func TestHealthEndpoints(t *testing.T) {
+	setBuildIdentity(t, "", "")
+
 	healthy := &mail.Health{}
 	healthy.RecordSuccess()
 
@@ -93,6 +128,7 @@ func TestHealthEndpoints(t *testing.T) {
 			var body struct {
 				Status string `json:"status"`
 				Mail   string `json:"mail"`
+				SHA    string `json:"sha"`
 			}
 			if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 				t.Fatalf("corpo inválido: %v", err)
@@ -103,7 +139,43 @@ func TestHealthEndpoints(t *testing.T) {
 			if body.Mail != tt.wantMail {
 				t.Errorf("mail = %q, want %q", body.Mail, tt.wantMail)
 			}
+			if body.SHA != "unknown" {
+				t.Errorf("sha = %q, want %q", body.SHA, "unknown")
+			}
 		})
+	}
+}
+
+func TestHealthSHA(t *testing.T) {
+	tests := []struct {
+		name      string
+		buildSHA  string
+		envCommit string
+		wantSHA   string
+	}{
+		{name: "build sha sobrepõe env", buildSHA: "build-sha", envCommit: "env-sha", wantSHA: "build-sha"},
+		{name: "env quando build sha vazio", envCommit: "env-sha", wantSHA: "env-sha"},
+		{name: "unknown quando ambos vazios", wantSHA: "unknown"},
+	}
+
+	for _, tt := range tests {
+		for _, path := range []string{"/api/health", "/api/health/deep"} {
+			t.Run(tt.name+" "+path, func(t *testing.T) {
+				setBuildIdentity(t, tt.buildSHA, tt.envCommit)
+
+				code, body := getHealthBody(t, path, nil)
+
+				if body.SHA != tt.wantSHA {
+					t.Errorf("sha = %q, want %q", body.SHA, tt.wantSHA)
+				}
+				if path == "/api/health" && code != http.StatusOK {
+					t.Errorf("status = %d, want %d", code, http.StatusOK)
+				}
+				if path == "/api/health/deep" && code != http.StatusServiceUnavailable {
+					t.Errorf("status = %d, want %d", code, http.StatusServiceUnavailable)
+				}
+			})
+		}
 	}
 }
 

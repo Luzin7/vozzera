@@ -21,6 +21,7 @@ type UserClaims struct {
 	ExpiresAt time.Time
 	Role      string
 	Username  string
+	Refreshed bool
 }
 
 func NewSessionAuthenticator(repo Repository, touchWindow, ttl time.Duration) *SessionAuthenticator {
@@ -45,29 +46,36 @@ func (a *SessionAuthenticator) AuthenticateSession(ctx context.Context, sessionI
 		return UserClaims{}, ErrSessionInvalid(ErrSessionExpired())
 	}
 
-	if time.Until(session.ExpiresAt) < a.touchWindow {
-		newExpiresAt := time.Now().Add(a.ttl)
-		err = a.repo.TouchSession(ctx, TouchSessionParams{
-			ID:        sid,
-			ExpiresAt: newExpiresAt,
-		})
-		if err != nil {
-			return UserClaims{}, err
-		}
-		return UserClaims{
-			ID:        session.ID,
-			UserID:    session.UserID,
-			ExpiresAt: newExpiresAt,
-			Role:      session.Role,
-			Username:  session.Username,
-		}, nil
+	expiresAt, refreshed, err := a.refreshExpiryIfNeeded(ctx, session)
+	if err != nil {
+		return UserClaims{}, err
 	}
 
 	return UserClaims{
 		ID:        session.ID,
 		UserID:    session.UserID,
-		ExpiresAt: session.ExpiresAt,
+		ExpiresAt: expiresAt,
 		Role:      session.Role,
 		Username:  session.Username,
+		Refreshed: refreshed,
 	}, nil
+}
+
+func (a *SessionAuthenticator) refreshExpiryIfNeeded(ctx context.Context, session GetSessionByIDRow) (time.Time, bool, error) {
+	if time.Until(session.ExpiresAt) >= a.touchWindow {
+		return session.ExpiresAt, false, nil
+	}
+
+	newExpiresAt := time.Now().Add(a.ttl)
+	rows, err := a.repo.TouchSession(ctx, TouchSessionParams{
+		ID:        session.ID,
+		ExpiresAt: newExpiresAt,
+	})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if rows == 0 {
+		return session.ExpiresAt, false, nil
+	}
+	return newExpiresAt, true, nil
 }

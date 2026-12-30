@@ -10,14 +10,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/Luzin7/vozzera-backend/internal/auth"
 	"github.com/Luzin7/vozzera-backend/internal/chat"
+	"github.com/Luzin7/vozzera-backend/internal/dm"
 	"github.com/Luzin7/vozzera-backend/internal/infra/keyvalue"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mail"
 	"github.com/Luzin7/vozzera-backend/internal/infra/mailjet"
 	"github.com/Luzin7/vozzera-backend/internal/infra/r2"
 	"github.com/Luzin7/vozzera-backend/internal/presence"
+	"github.com/Luzin7/vozzera-backend/internal/push"
 	"github.com/Luzin7/vozzera-backend/internal/room"
 	"github.com/Luzin7/vozzera-backend/internal/shared/config"
 	shareddb "github.com/Luzin7/vozzera-backend/internal/shared/db"
@@ -25,12 +28,30 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/Luzin7/vozzera-backend/internal/swagger"
+	"github.com/Luzin7/vozzera-backend/internal/tracking"
 	"github.com/Luzin7/vozzera-backend/internal/transport/ws"
 	"github.com/Luzin7/vozzera-backend/internal/upload"
 	"github.com/Luzin7/vozzera-backend/internal/voice"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
+
+var buildSHA string
+
+const (
+	renderGitCommitEnv = "RENDER_GIT_COMMIT"
+	unknownBuildSHA    = "unknown"
+)
+
+func resolveBuildSHA() string {
+	if buildSHA != "" {
+		return buildSHA
+	}
+	if envSHA := os.Getenv(renderGitCommitEnv); envSHA != "" {
+		return envSHA
+	}
+	return unknownBuildSHA
+}
 
 func main() {
 	cfg := config.Load()
@@ -87,10 +108,38 @@ func main() {
 
 	instanceID := uuid.New()
 	voiceState := voice.NewKVVoiceRoomState(kvClient, cfg.KeyValueKeyPrefix())
+	trackingSvc := tracking.NewService(tracking.NewPgRepository(pool), tracking.NewKVActiveStateStore(kvClient, cfg.KeyValueKeyPrefix()))
+	voiceTracker := &voiceTrackingAdapter{svc: trackingSvc}
 
 	authQueries := auth.New(pool)
 	chatQueries := chat.New(pool)
+	dmQueries := dm.New(pool)
+	dmAccess := dm.NewAccess(dmQueries)
+	dmTransactor := dm.NewPgTransactor(pool)
+	pushQueries := push.New(pool)
 	roomQueries := room.New(pool)
+
+	var pushDispatcher *push.Dispatcher
+	var chatPushNotifier chat.PushNotifier
+	var voicePushNotifier voice.PushNotifier
+	if cfg.PushConfig.Enabled() {
+		pushClient := push.NewWebPushClient(push.WebPushClientConfig{
+			PublicKey:  cfg.PushConfig.PublicKey,
+			PrivateKey: cfg.PushConfig.PrivateKey,
+			Subject:    cfg.PushConfig.Subject,
+		})
+		pushDispatcher = push.NewDispatcher(push.DispatcherDeps{
+			Repo:   pushQueries,
+			Sender: push.NewSender(pushQueries, pushClient),
+			Rooms:  pushRoomReader{queries: roomQueries},
+			Voice:  pushVoiceReader{state: voiceState},
+		})
+		chatPushNotifier = chatPushAdapter{dispatcher: pushDispatcher}
+		voicePushNotifier = voicePushAdapter{dispatcher: pushDispatcher}
+		log.Printf("push.enabled")
+	} else {
+		log.Printf("push.disabled")
+	}
 
 	hub := realtime.NewHub()
 
@@ -101,17 +150,20 @@ func main() {
 		log.Fatalf("erro ao carregar total de usuários: %v", err)
 	}
 
+	releaseAwaySvc := voice.NewReleaseAwayService(voiceState, hub, voiceTracker)
 	hub.SetPresence(presenceSvc)
-	hub.AddConnectionClosedHook(voice.NewReleaseAwayOnCloseHook(voice.NewReleaseAwayService(voiceState, hub), instanceID))
+	hub.AddConnectionClosedHook(voice.NewReleaseAwayOnCloseHook(releaseAwaySvc, instanceID))
 	go hub.Run()
 
-	sender := chat.NewSendMessageService(chatQueries, hub)
+	sender := chat.NewSendMessageService(chatQueries, hub, chat.WithPushNotifier(chatPushNotifier))
+	dmSender := dm.NewSendMessageService(dmQueries, hub, dm.WithTransactor(dmTransactor))
 	profileNotifier := auth.NewProfileBroadcaster(authQueries, hub)
 	avatarHandler := auth.NewAvatarHandler(nil, nil, nil, nil, profileNotifier)
 	var imageHandler http.Handler = upload.NewHandler(nil, nil, 0, 0)
 	var imageSigner chat.AttachmentSigner
 	var imageCleaner *upload.Cleaner
 	var attachmentCleaner chat.AttachmentCleaner
+	var dmAttachmentCleaner dm.AttachmentCleaner
 	var imageReadHandler http.Handler = upload.NewReadHandler(nil, nil, nil, 0)
 	var imageCancelHandler http.Handler = upload.NewCancelHandler(nil, nil)
 	if cfg.UploadConfig.Bucket != "" {
@@ -124,9 +176,13 @@ func main() {
 		imageSigner = images
 		imageCleaner = upload.NewCleaner(pool, images)
 		attachmentCleaner = imageCleaner
-		imageReadHandler = upload.NewReadHandler(upload.New(pool), room.NewAccess(roomQueries), images, cfg.UploadConfig.ViewTTL)
+		dmAttachmentCleaner = imageCleaner
+		readHandler := upload.NewReadHandler(upload.New(pool), room.NewAccess(roomQueries), images, cfg.UploadConfig.ViewTTL)
+		readHandler.ConfigureDMs(upload.New(pool), dmAccess)
+		imageReadHandler = readHandler
 		imageCancelHandler = upload.NewCancelHandler(pool, upload.NewStorageWriter(images))
 		sender.ConfigureAttachments(chat.NewPgTransactor(pool), images, cfg.UploadConfig.ViewTTL)
+		dmSender.ConfigureAttachments(dmTransactor, images, cfg.UploadConfig.ViewTTL)
 	}
 	wsRouter := ws.NewRouter()
 
@@ -171,19 +227,21 @@ func main() {
 		defer bgWg.Done()
 		revocationBus.Subscribe(rootCtx, realtime.NewSessionRevocationReceiver(hub, sessionLiveness{queries: authQueries}))
 	}()
+	hydrator := voice.NewHydratePresenceService(voice.NewLiveKitRoomLister(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret), voiceState, hub, voiceTracker)
+	sweepAwaySvc := voice.NewSweepAwayService(voiceState, hub, voiceTracker)
 	go func() {
 		defer bgWg.Done()
 		voice.NewInstanceHeartbeat(voice.InstanceHeartbeatDeps{
 			State:       voiceState,
 			InstanceID:  instanceID,
-			Hydrator:    voice.NewHydratePresenceService(voice.NewLiveKitRoomLister(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret), voiceState, hub),
+			Hydrator:    hydrator,
 			Publisher:   hub,
 			StartedDown: kvStartedDown,
 		}).Run(rootCtx)
 	}()
 	go func() {
 		defer bgWg.Done()
-		voice.NewAwaySweeper(voice.NewSweepAwayService(voiceState, hub)).Run(rootCtx)
+		voice.NewAwaySweeper(sweepAwaySvc).Run(rootCtx)
 	}()
 	go func() {
 		defer bgWg.Done()
@@ -198,20 +256,7 @@ func main() {
 
 	registerHealthHandlers(mux, mailHealth)
 
-	authMw := httpx.Auth(func(ctx context.Context, raw string) (httpx.UserClaims, error) {
-		session, err := sessionAuth.AuthenticateSession(ctx, raw)
-		if err != nil {
-			return httpx.UserClaims{}, err
-		}
-
-		return httpx.UserClaims{
-			UserID:    session.UserID,
-			Username:  session.Username,
-			Role:      session.Role,
-			SessionID: session.ID,
-			ExpiresAt: session.ExpiresAt,
-		}, nil
-	})
+	authMw := newAuthMiddleware(sessionAuth)
 
 	issuer := voice.NewTokenIssuer(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 
@@ -225,9 +270,13 @@ func main() {
 		"/api/voice/token":     {Limit: 30, Window: time.Minute},
 		"/api/rooms":           {Limit: 120, Window: time.Minute},
 		"/api/rooms/":          {Limit: 120, Window: time.Minute},
+		"/api/dms":             {Limit: 120, Window: time.Minute},
+		"/api/dms/":            {Limit: 120, Window: time.Minute},
 		"/api/voice/webhook":   {Limit: 120, Window: time.Minute},
 		"/api/presence":        {Limit: 60, Window: time.Minute},
+		"/api/push/":           {Limit: 30, Window: time.Minute},
 		"/api/me":              {Limit: 60, Window: time.Minute},
+		"/api/activity/":       {Limit: 30, Window: time.Minute},
 		"/api/users/":          {Limit: 600, Window: time.Minute, SharedAcrossPaths: true},
 	}, cfg.ClientIPHeader)
 	logClientIPSource(cfg.ClientIPHeader)
@@ -265,6 +314,16 @@ func main() {
 		AuthMW:            authMw,
 	})
 
+	dm.RegisterHandlers(mux, dm.Deps{
+		Repo:              dmQueries,
+		Publisher:         hub,
+		Transactor:        dmTransactor,
+		AuthMW:            authMw,
+		AttachmentSigner:  imageSigner,
+		AttachmentTTL:     cfg.UploadConfig.ViewTTL,
+		AttachmentCleaner: dmAttachmentCleaner,
+	})
+
 	room.RegisterHandlers(mux, room.RoomDeps{
 		Repo:      roomQueries,
 		Publisher: hub,
@@ -282,11 +341,20 @@ func main() {
 		},
 	})
 
+	dm.RegisterWSHandlers(wsRouter, dm.WSDeps{
+		Repo:      dmQueries,
+		Sender:    dmSender,
+		Publisher: hub,
+	})
+
 	recentLeaves := voice.NewRecentLeaves()
+	enterAwaySvc := voice.NewEnterAwayService(voiceState, room.NewRoomAuthorizer(roomQueries), hub, voiceTracker)
+	leaveAwaySvc := voice.NewLeaveAwayService(voiceState, hub, voiceTracker)
+	leaveVoiceSvc := voice.NewLeaveVoiceService(voiceState, hub, recentLeaves, voiceTracker)
 	voice.RegisterAwayHandlers(wsRouter, voice.AwayHandlerDeps{
-		Enter:      voice.NewEnterAwayService(voiceState, room.NewRoomAuthorizer(roomQueries), hub),
-		Leave:      voice.NewLeaveAwayService(voiceState, hub),
-		LeaveVoice: voice.NewLeaveVoiceService(voiceState, hub, recentLeaves),
+		Enter:      enterAwaySvc,
+		Leave:      leaveAwaySvc,
+		LeaveVoice: leaveVoiceSvc,
 		InstanceID: instanceID,
 	})
 
@@ -300,6 +368,18 @@ func main() {
 		State:      voiceState,
 		Publisher:  hub,
 		Leaves:     recentLeaves,
+		Tracker:    voiceTracker,
+		Notifier:   voicePushNotifier,
+	})
+	push.RegisterHandlers(mux, push.HandlerDeps{
+		Repo:      pushQueries,
+		AuthMW:    authMw,
+		Enabled:   cfg.PushConfig.Enabled(),
+		PublicKey: cfg.PushConfig.PublicKey,
+	})
+	tracking.RegisterHandlers(mux, tracking.HandlerDeps{
+		Service: trackingSvc,
+		AuthMW:  authMw,
 	})
 	swagger.RegisterHandlers(mux, swagger.HandlerConfig{
 		Enabled:  cfg.SwaggerEnabled,
@@ -349,6 +429,9 @@ func main() {
 	if mailDispatcher != nil {
 		mailDispatcher.Close(shutdownCtx)
 	}
+	if pushDispatcher != nil {
+		pushDispatcher.Close(shutdownCtx)
+	}
 
 	if err := hub.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Erro durante drenagem do Hub de WebSockets: %v", err)
@@ -385,6 +468,9 @@ func validateBootConfig(cfg *config.Config) error {
 		return err
 	}
 	if err := cfg.UploadConfig.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.PushConfig.Validate(); err != nil {
 		return err
 	}
 	if !cfg.IsProduction() {
@@ -454,6 +540,26 @@ type sessionRevalidator struct {
 	authenticator *auth.SessionAuthenticator
 }
 
+func newAuthMiddleware(sessionAuth *auth.SessionAuthenticator) func(http.Handler) http.Handler {
+	return httpx.Auth(func(ctx context.Context, raw string) (httpx.UserClaims, error) {
+		session, err := sessionAuth.AuthenticateSession(ctx, raw)
+		if err != nil {
+			return httpx.UserClaims{}, err
+		}
+
+		return httpx.UserClaims{
+			UserID:    session.UserID,
+			Username:  session.Username,
+			Role:      session.Role,
+			SessionID: session.ID,
+			ExpiresAt: session.ExpiresAt,
+			Refreshed: session.Refreshed,
+		}, nil
+	}, httpx.WithSessionRefresher(func(w http.ResponseWriter, claims httpx.UserClaims) {
+		auth.SetSessionCookie(w, claims.SessionID, claims.ExpiresAt)
+	}))
+}
+
 func (r sessionRevalidator) RevalidateSession(ctx context.Context, sessionID uuid.UUID) (time.Time, error) {
 	claims, err := r.authenticator.AuthenticateSession(ctx, sessionID.String())
 	if err == nil {
@@ -482,4 +588,75 @@ func logKeyValueStartup(ctx context.Context, client *redis.Client, prefix string
 
 	log.Printf("kv.connected server_version=%s prefix=%s pool_size=%d", version, prefix, client.Options().PoolSize)
 	return true
+}
+
+type pushRoomReader struct {
+	queries *room.Queries
+}
+
+func (r pushRoomReader) GetRoomInfo(ctx context.Context, roomID uuid.UUID) (push.RoomInfo, error) {
+	row, err := r.queries.GetRoomByID(ctx, roomID)
+	if err != nil {
+		return push.RoomInfo{}, err
+	}
+	return push.RoomInfo{
+		Name:      row.Name,
+		StaffOnly: row.StaffOnly,
+		HasVoice:  row.HasVoice,
+	}, nil
+}
+
+type pushVoiceReader struct {
+	state voice.VoiceRoomState
+}
+
+func (r pushVoiceReader) ActiveUserIDs(ctx context.Context, roomID uuid.UUID) ([]uuid.UUID, error) {
+	snap, err := r.state.Snapshot(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]struct{}, len(snap.Participants))
+	ids := make([]uuid.UUID, 0, len(snap.Participants))
+	for _, p := range snap.Participants {
+		id, parseErr := uuid.Parse(p.UserID)
+		if parseErr != nil {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+type chatPushAdapter struct {
+	dispatcher *push.Dispatcher
+}
+
+func (a chatPushAdapter) NotifyMessage(event chat.MessagePushEvent) {
+	body := event.Username + ": " + event.Content
+	if event.Content == "" {
+		body = event.Username + " enviou um anexo"
+	}
+	a.dispatcher.Enqueue(push.Job{
+		Kind:     push.KindChat,
+		RoomID:   event.RoomID,
+		SenderID: event.SenderID,
+		Body:     body,
+	})
+}
+
+type voicePushAdapter struct {
+	dispatcher *push.Dispatcher
+}
+
+func (a voicePushAdapter) NotifyVoiceJoin(event voice.VoiceJoinPushEvent) {
+	a.dispatcher.Enqueue(push.Job{
+		Kind:     push.KindVoice,
+		RoomID:   event.RoomID,
+		SenderID: event.UserID,
+		Body:     event.Username + " entrou na chamada",
+	})
 }

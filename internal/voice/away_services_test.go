@@ -143,7 +143,7 @@ func TestEnterAwayService_AceitoPublicaSnapshotDepoisDaEscrita(t *testing.T) {
 	roomID, _ := joinedRoom(t, state)
 	in := enterInput(roomID)
 
-	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher).Execute(context.Background(), in)
+	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{}).Execute(context.Background(), in)
 
 	if err != nil {
 		t.Fatalf("Execute erro: %v", err)
@@ -163,7 +163,7 @@ func TestEnterAwayService_RejeitadoPublicaEndedRoomEmpty(t *testing.T) {
 	publisher := &lockedPublisher{}
 	in := enterInput(uuid.New())
 
-	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher).Execute(context.Background(), in)
+	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{}).Execute(context.Background(), in)
 
 	if err != nil {
 		t.Fatalf("Execute erro: %v", err)
@@ -183,7 +183,7 @@ func TestEnterAwayService_MotivoInvalido(t *testing.T) {
 	in := enterInput(uuid.New())
 	in.Reason = "foo"
 
-	err := NewEnterAwayService(newTestState(), fakeRoomAuthorizer{}, publisher).Execute(context.Background(), in)
+	err := NewEnterAwayService(newTestState(), fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{}).Execute(context.Background(), in)
 
 	if !errors.Is(err, ErrInvalidAwayReason) {
 		t.Fatalf("err = %v, want ErrInvalidAwayReason", err)
@@ -191,7 +191,7 @@ func TestEnterAwayService_MotivoInvalido(t *testing.T) {
 }
 
 func TestEnterAwayService_SalaNula(t *testing.T) {
-	err := NewEnterAwayService(newTestState(), fakeRoomAuthorizer{}, &lockedPublisher{}).Execute(context.Background(), enterInput(uuid.Nil))
+	err := NewEnterAwayService(newTestState(), fakeRoomAuthorizer{}, &lockedPublisher{}, &fakeVoiceTracker{}).Execute(context.Background(), enterInput(uuid.Nil))
 
 	if !errors.Is(err, ErrInvalidAwayRoom) {
 		t.Fatalf("err = %v, want ErrInvalidAwayRoom", err)
@@ -204,7 +204,7 @@ func TestEnterAwayService_SalaNaoAutorizadaNaoEscreveNemPublica(t *testing.T) {
 	roomID, _ := joinedRoom(t, state)
 	in := enterInput(roomID)
 
-	err := NewEnterAwayService(state, fakeRoomAuthorizer{err: forbiddenError()}, publisher).Execute(context.Background(), in)
+	err := NewEnterAwayService(state, fakeRoomAuthorizer{err: forbiddenError()}, publisher, &fakeVoiceTracker{}).Execute(context.Background(), in)
 
 	if !errors.Is(err, ErrAwayRoomDenied) {
 		t.Fatalf("err = %v, want ErrAwayRoomDenied", err)
@@ -218,7 +218,7 @@ func TestEnterAwayService_SalaNaoAutorizadaNaoEscreveNemPublica(t *testing.T) {
 func TestEnterAwayService_FalhaDeAutorizacaoNaoVirNegado(t *testing.T) {
 	in := enterInput(uuid.New())
 
-	err := NewEnterAwayService(newTestState(), fakeRoomAuthorizer{err: errKVDown}, &lockedPublisher{}).Execute(context.Background(), in)
+	err := NewEnterAwayService(newTestState(), fakeRoomAuthorizer{err: errKVDown}, &lockedPublisher{}, &fakeVoiceTracker{}).Execute(context.Background(), in)
 
 	if err == nil || errors.Is(err, ErrAwayRoomDenied) {
 		t.Fatalf("err = %v, want erro que não seja negado", err)
@@ -229,7 +229,7 @@ func TestEnterAwayService_ErroDoEstadoNaoPublicaNada(t *testing.T) {
 	publisher := &lockedPublisher{}
 	state := &erroringState{VoiceRoomState: newTestState(), enterErr: errKVDown}
 
-	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher).Execute(context.Background(), enterInput(uuid.New()))
+	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{}).Execute(context.Background(), enterInput(uuid.New()))
 
 	if !errors.Is(err, errKVDown) {
 		t.Fatalf("err = %v, want erro do estado embrulhado", err)
@@ -252,7 +252,7 @@ func TestEnterAwayService_ConexaoJaFechadaLiberaEntradaSemPublicar(t *testing.T)
 	cancel()
 	in.ConnCtx = closed
 
-	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher).Execute(context.Background(), in)
+	err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{}).Execute(context.Background(), in)
 
 	if err != nil {
 		t.Fatalf("Execute erro: %v", err)
@@ -268,7 +268,7 @@ func TestEnterAwayService_MovimentoPublicaSnapshotDasDuasSalas(t *testing.T) {
 	publisher := &lockedPublisher{}
 	first, _ := joinedRoom(t, state)
 	second, _ := joinedRoom(t, state)
-	service := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher)
+	service := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{})
 	in := enterInput(first)
 	service.Execute(context.Background(), in)
 	publisher.envelopes = nil
@@ -291,7 +291,7 @@ func TestLeaveAwayService_PublicaSnapshotEEndedReturned(t *testing.T) {
 	in := enterInput(roomID)
 	mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: in.UserID, Username: "alice", Since: at(0), Owner: in.Owner})
 
-	err := NewLeaveAwayService(state, publisher).Execute(context.Background(), LeaveAwayInput{UserID: in.UserID})
+	err := NewLeaveAwayService(state, publisher, &fakeVoiceTracker{}).Execute(context.Background(), LeaveAwayInput{UserID: in.UserID})
 
 	if err != nil {
 		t.Fatalf("Execute erro: %v", err)
@@ -309,7 +309,7 @@ func TestLeaveAwayService_PublicaSnapshotEEndedReturned(t *testing.T) {
 func TestLeaveAwayService_SemEntradaNaoPublica(t *testing.T) {
 	publisher := &lockedPublisher{}
 
-	err := NewLeaveAwayService(newTestState(), publisher).Execute(context.Background(), LeaveAwayInput{UserID: uuid.New()})
+	err := NewLeaveAwayService(newTestState(), publisher, &fakeVoiceTracker{}).Execute(context.Background(), LeaveAwayInput{UserID: uuid.New()})
 
 	if err != nil || len(publisher.types()) != 0 {
 		t.Fatalf("err = %v, publicado = %v, want nada", err, publisher.types())
@@ -320,7 +320,7 @@ func TestLeaveAwayService_ErroDoEstadoNaoPublica(t *testing.T) {
 	publisher := &lockedPublisher{}
 	state := &erroringState{VoiceRoomState: newTestState(), leaveAway: errKVDown}
 
-	err := NewLeaveAwayService(state, publisher).Execute(context.Background(), LeaveAwayInput{UserID: uuid.New()})
+	err := NewLeaveAwayService(state, publisher, &fakeVoiceTracker{}).Execute(context.Background(), LeaveAwayInput{UserID: uuid.New()})
 
 	if !errors.Is(err, errKVDown) || len(publisher.types()) != 0 {
 		t.Fatalf("err = %v, publicado = %v", err, publisher.types())
@@ -335,7 +335,7 @@ func TestLeaveAwayService_ErroNoSnapshotNaoPublicaListaVazia(t *testing.T) {
 	mustEnterAway(t, inner, AwayEntry{RoomID: roomID, UserID: in.UserID, Username: "alice", Since: at(0), Owner: in.Owner})
 	state := &erroringState{VoiceRoomState: inner, snapshotErr: errKVDown}
 
-	err := NewLeaveAwayService(state, publisher).Execute(context.Background(), LeaveAwayInput{UserID: in.UserID})
+	err := NewLeaveAwayService(state, publisher, &fakeVoiceTracker{}).Execute(context.Background(), LeaveAwayInput{UserID: in.UserID})
 
 	if !errors.Is(err, errKVDown) || len(publisher.types()) != 0 {
 		t.Fatalf("err = %v, publicado = %v", err, publisher.types())
@@ -348,7 +348,7 @@ func TestReleaseAwayService_ExigeDonoEPublicaConnectionClosed(t *testing.T) {
 	roomID, _ := joinedRoom(t, state)
 	in := enterInput(roomID)
 	mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: in.UserID, Username: "alice", Since: at(0), Owner: in.Owner})
-	service := NewReleaseAwayService(state, publisher)
+	service := NewReleaseAwayService(state, publisher, &fakeVoiceTracker{})
 
 	service.Execute(context.Background(), ReleaseAwayInput{UserID: in.UserID, Owner: AwayOwner{InstanceID: in.Owner.InstanceID, ConnID: uuid.New()}})
 	if len(publisher.types()) != 0 {
@@ -453,7 +453,7 @@ func TestSweepAwayService_PublicaSnapshotPorSalaEEndedPorEntrada(t *testing.T) {
 		mustEnterAway(t, state, AwayEntry{RoomID: roomID, UserID: uuid.New(), Username: "alice", Since: at(0), Owner: AwayOwner{InstanceID: deadInstance, ConnID: uuid.New()}})
 	}
 
-	err := NewSweepAwayService(state, publisher).Execute(context.Background())
+	err := NewSweepAwayService(state, publisher, &fakeVoiceTracker{}).Execute(context.Background())
 
 	if err != nil {
 		t.Fatalf("Execute erro: %v", err)
@@ -467,7 +467,7 @@ func TestSweepAwayService_PublicaSnapshotPorSalaEEndedPorEntrada(t *testing.T) {
 func TestSweepAwayService_NadaParaLimparNaoPublica(t *testing.T) {
 	publisher := &lockedPublisher{}
 
-	err := NewSweepAwayService(newTestState(), publisher).Execute(context.Background())
+	err := NewSweepAwayService(newTestState(), publisher, &fakeVoiceTracker{}).Execute(context.Background())
 
 	if err != nil || len(publisher.types()) != 0 {
 		t.Fatalf("err = %v, publicado = %v", err, publisher.types())
@@ -477,7 +477,7 @@ func TestSweepAwayService_NadaParaLimparNaoPublica(t *testing.T) {
 func TestSweepAwayService_ErroDoEstado(t *testing.T) {
 	state := &erroringState{VoiceRoomState: newTestState(), sweepErr: errKVDown}
 
-	err := NewSweepAwayService(state, &lockedPublisher{}).Execute(context.Background())
+	err := NewSweepAwayService(state, &lockedPublisher{}, &fakeVoiceTracker{}).Execute(context.Background())
 
 	if !errors.Is(err, errKVDown) {
 		t.Fatalf("err = %v, want erro do estado", err)
@@ -543,14 +543,14 @@ func runEnterAwayOrphanRelease(t *testing.T, state VoiceRoomState) {
 		mustJoin(t, state, roomID, participantOf(uuid.New(), "sid-"+roomID.String()), at(0))
 	}
 	in := enterInput(first)
-	if err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher).Execute(background, in); err != nil {
+	if err := NewEnterAwayService(state, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{}).Execute(background, in); err != nil {
 		t.Fatalf("enter inicial erro: %v", err)
 	}
 	publisher.envelopes = nil
 
 	connCtx, cancel := context.WithCancel(background)
 	in.RoomID, in.ConnCtx = second, connCtx
-	service := NewEnterAwayService(&cancelAfterEnterState{VoiceRoomState: state, cancel: cancel}, fakeRoomAuthorizer{}, publisher)
+	service := NewEnterAwayService(&cancelAfterEnterState{VoiceRoomState: state, cancel: cancel}, fakeRoomAuthorizer{}, publisher, &fakeVoiceTracker{})
 
 	err := service.Execute(connCtx, in)
 

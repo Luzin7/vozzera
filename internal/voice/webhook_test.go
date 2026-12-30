@@ -47,7 +47,7 @@ func TestParticipantFromEvent(t *testing.T) {
 func TestNewWebhookHandler(t *testing.T) {
 	state := newTestState()
 	publisher := &voiceFakePublisher{}
-	handler := NewWebhookHandler("api-key", "api-secret", state, publisher, NewRecentLeaves())
+	handler := NewWebhookHandler("api-key", "api-secret", state, publisher, NewRecentLeaves(), &fakeVoiceTracker{})
 
 	if handler == nil {
 		t.Fatal("NewWebhookHandler retornou nil")
@@ -63,7 +63,7 @@ func TestNewWebhookHandler(t *testing.T) {
 func TestWebhookHandler_Handle_EventoDesconhecido(t *testing.T) {
 	state := newTestState()
 	publisher := &voiceFakePublisher{}
-	handler := NewWebhookHandler("test-key", "test-secret", state, publisher, NewRecentLeaves())
+	handler := NewWebhookHandler("test-key", "test-secret", state, publisher, NewRecentLeaves(), &fakeVoiceTracker{})
 
 	body := map[string]interface{}{
 		"event": "some.random.event",
@@ -88,7 +88,7 @@ func TestWebhookHandler_Handle_EventoDesconhecido(t *testing.T) {
 func TestWebhookHandler_Handle_PayloadMalFormado(t *testing.T) {
 	state := newTestState()
 	publisher := &voiceFakePublisher{}
-	handler := NewWebhookHandler("test-key", "test-secret", state, publisher, NewRecentLeaves())
+	handler := NewWebhookHandler("test-key", "test-secret", state, publisher, NewRecentLeaves(), &fakeVoiceTracker{})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/voice/webhook", strings.NewReader("not-json"))
 	req.Header.Set("Content-Type", "application/json")
@@ -99,5 +99,17 @@ func TestWebhookHandler_Handle_PayloadMalFormado(t *testing.T) {
 	resp := w.Result()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+}
+
+func TestUnixMillis_ZeroENegativoRetornaTimeZero(t *testing.T) {
+	if got := unixMillis(0); !got.IsZero() {
+		t.Fatalf("unixMillis(0) = %v, want zero time", got)
+	}
+	if got := unixMillis(-10); !got.IsZero() {
+		t.Fatalf("unixMillis(-10) = %v, want zero time", got)
+	}
+	if got := unixMillis(1_700_000_000); got.Unix() != 1_700_000_000 {
+		t.Fatalf("unixMillis(1700000000) = %v, want 1700000000", got)
 	}
 }

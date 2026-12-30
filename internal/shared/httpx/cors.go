@@ -1,17 +1,16 @@
 package httpx
 
-import (
-	"net/http"
-	"slices"
-)
+import "net/http"
 
 func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
+	allowlist := newOriginAllowlist(allowedOrigins)
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
 
 			if origin != "" {
-				if !slices.Contains(allowedOrigins, origin) {
+				if !allowlist.allows(origin) {
 					http.Error(w, "Origem não permitida", http.StatusForbidden)
 					return
 				}

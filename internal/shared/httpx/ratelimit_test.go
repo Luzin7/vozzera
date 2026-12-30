@@ -24,6 +24,7 @@ func loginRequest(method, clientIP string) *http.Request {
 	r.RemoteAddr = "10.0.0.1:4321"
 	r.Header.Set("CF-Connecting-IP", clientIP)
 	r.Header.Set("Origin", testOrigin)
+	r.Header.Set("Content-Type", "application/json")
 	return r
 }
 

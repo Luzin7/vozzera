@@ -69,3 +69,28 @@ func TestValidateBootConfigAllowsDevelopmentWithoutMailjet(t *testing.T) {
 		t.Errorf("validateBootConfig() = %v, want nil", err)
 	}
 }
+
+func TestValidateBootConfig_PushConfig(t *testing.T) {
+	t.Run("production allows all empty vapid", func(t *testing.T) {
+		cfg := productionConfig()
+		if err := validateBootConfig(cfg); err != nil {
+			t.Errorf("validateBootConfig() = %v, want nil", err)
+		}
+	})
+
+	t.Run("development rejects partial vapid", func(t *testing.T) {
+		cfg := &config.Config{
+			Environment:               "development",
+			KeyValueURL:               "redis://localhost:6379/0",
+			KeyValuePrefix:            "test",
+			SessionRevalidateInterval: 5 * time.Minute,
+			SessionTTL:                7 * 24 * time.Hour,
+			SessionTouchWindow:        24 * time.Hour,
+			UsersTotalCacheTTL:        24 * time.Hour,
+			PushConfig:                config.PushConfig{PublicKey: "only-pub"},
+		}
+		if err := validateBootConfig(cfg); !errors.Is(err, config.ErrVAPIDConfigIncomplete) {
+			t.Errorf("validateBootConfig() = %v, want ErrVAPIDConfigIncomplete", err)
+		}
+	})
+}

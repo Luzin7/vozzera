@@ -67,6 +67,10 @@ func (e *SessionInvalidError) Unwrap() error {
 	return e.Err
 }
 
+func (e *SessionInvalidError) IsSessionInvalid() bool {
+	return true
+}
+
 func ErrSessionInvalid(cause error) error {
 	return &SessionInvalidError{
 		Err: httpx.Wrapf(http.StatusUnauthorized, "Sessão expirada", cause),
@@ -116,4 +120,8 @@ func ErrCreateResetToken(err error) error {
 
 func ErrResetPassword(err error) error {
 	return httpx.Wrapf(http.StatusInternalServerError, "Erro ao redefinir senha", err)
+}
+
+func ErrInvalidTimezone() error {
+	return httpx.Errorf(http.StatusBadRequest, "Fuso horário inválido")
 }

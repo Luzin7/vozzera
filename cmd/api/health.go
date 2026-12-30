@@ -43,5 +43,5 @@ func deepStatus(mailState string) string {
 func writeHealth(w http.ResponseWriter, code int, status, mailState string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "mail": mailState})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "mail": mailState, "sha": resolveBuildSHA()})
 }

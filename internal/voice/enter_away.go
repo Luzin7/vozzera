@@ -34,10 +34,11 @@ type EnterAwayService struct {
 	authorizer realtime.SubscriptionAuthorizer
 	events     *awayEvents
 	now        func() time.Time
+	tracker    Tracker
 }
 
-func NewEnterAwayService(state VoiceRoomState, authorizer realtime.SubscriptionAuthorizer, publisher realtime.Publisher) *EnterAwayService {
-	return &EnterAwayService{state: state, authorizer: authorizer, events: newAwayEvents(state, publisher), now: time.Now}
+func NewEnterAwayService(state VoiceRoomState, authorizer realtime.SubscriptionAuthorizer, publisher realtime.Publisher, tracker Tracker) *EnterAwayService {
+	return &EnterAwayService{state: state, authorizer: authorizer, events: newAwayEvents(state, publisher), now: time.Now, tracker: tracker}
 }
 
 func (s *EnterAwayService) Execute(ctx context.Context, in EnterAwayInput) error {
@@ -98,14 +99,13 @@ func (s *EnterAwayService) announceAccepted(ctx context.Context, in EnterAwayInp
 	}
 	log.Printf("voice.away.entered user_id=%s room_id=%s reason=%s conn_id=%s moved_from=%s", in.UserID, in.RoomID, in.Reason, in.Owner.ConnID, movedFrom)
 
-	if err := s.events.publishCurrentAwayList(ctx, in.RoomID); err != nil {
-		return ErrVoiceStateUnavailable(err)
+	pubErr := s.events.publishCurrentAwayList(ctx, in.RoomID)
+	if pubErr == nil && result.MovedFrom != nil {
+		pubErr = s.events.publishCurrentAwayList(ctx, *result.MovedFrom)
 	}
-	if result.MovedFrom == nil {
-		return nil
-	}
-	if err := s.events.publishCurrentAwayList(ctx, *result.MovedFrom); err != nil {
-		return ErrVoiceStateUnavailable(err)
+	s.trackAwayEntered(ctx, in, result.MovedFrom)
+	if pubErr != nil {
+		return ErrVoiceStateUnavailable(pubErr)
 	}
 	return nil
 }
@@ -129,6 +129,30 @@ func (s *EnterAwayService) releaseOrphan(ctx context.Context, in EnterAwayInput,
 		return ErrVoiceStateUnavailable(err)
 	}
 	return nil
+}
+
+func (s *EnterAwayService) trackAwayEntered(ctx context.Context, in EnterAwayInput, movedFrom *uuid.UUID) {
+	snapshot, err := s.state.Snapshot(ctx, in.RoomID)
+	if err != nil {
+		logTrackingFailure("away_snapshot", in.RoomID, "", err)
+		return
+	}
+	sid := findParticipantSID(snapshot.Participants, in.UserID)
+	if sid == "" {
+		return
+	}
+	var prevRoomID uuid.UUID
+	if movedFrom != nil {
+		prevRoomID = *movedFrom
+	}
+	err = s.tracker.OnAwayEntered(ctx, TrackAwayEvent{
+		RoomID:         in.RoomID,
+		PrevRoomID:     prevRoomID,
+		UserID:         in.UserID,
+		ParticipantSID: sid,
+		At:             s.now().UTC(),
+	})
+	logTrackingFailure("away_entered", in.RoomID, "", err)
 }
 
 func isAccessDenied(err error) bool {

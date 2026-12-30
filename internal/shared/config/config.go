@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"strconv"
@@ -67,6 +68,7 @@ type Config struct {
 	SwaggerBasicPassword      string
 	MailjetConfig             MailjetConfig
 	UploadConfig              UploadConfig
+	PushConfig                PushConfig
 
 	invalidDurations []error
 }
@@ -82,6 +84,7 @@ func Load() *Config {
 	cfg := &Config{
 		Environment:               resolveEnvironment(),
 		UploadConfig:              loadUploadConfig(),
+		PushConfig:                loadPushConfig(),
 		DatabaseURL:               os.Getenv("DATABASE_URL"),
 		InviteCode:                os.Getenv("INVITE_CODE"),
 		Port:                      port,
@@ -227,6 +230,7 @@ func durationEnv(key string, fallback time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
+		log.Printf("config.duration_env level=warn key=%s value=%q fallback=%s err=%q", key, raw, fallback, err)
 		return fallback
 	}
 	return d

@@ -1,7 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 )
@@ -180,5 +183,27 @@ func TestConfig_LoadValidDurations(t *testing.T) {
 	}
 	if cfg.UsersTotalCacheTTL != 2*time.Hour || cfg.WSMaxConnectionAge != 3*time.Hour {
 		t.Errorf("ttl = %v age = %v", cfg.UsersTotalCacheTTL, cfg.WSMaxConnectionAge)
+	}
+}
+
+func TestDurationEnv_InvalidValueLogsWarningAndUsesFallback(t *testing.T) {
+	var logs bytes.Buffer
+	origOutput := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOutput) })
+
+	t.Setenv("SESSION_TTL", "not-a-duration")
+	fallback := 7 * 24 * time.Hour
+
+	got := durationEnv("SESSION_TTL", fallback)
+
+	if got != fallback {
+		t.Fatalf("durationEnv() = %s, want %s", got, fallback)
+	}
+	logOutput := logs.String()
+	for _, want := range []string{"SESSION_TTL", `"not-a-duration"`, fallback.String()} {
+		if !strings.Contains(logOutput, want) {
+			t.Fatalf("log sem %q: %q", want, logOutput)
+		}
 	}
 }

@@ -68,6 +68,7 @@ type JoinResult struct {
 	Participants     []Participant
 	ClearedAway      *AwayEntry
 	SessionStartedAt *time.Time
+	IsNew            bool
 }
 
 type LeaveResult struct {

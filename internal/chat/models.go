@@ -11,6 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type ActivityDaily struct {
+	DayUtc   pgtype.Date `json:"day_utc"`
+	UserID   uuid.UUID   `json:"user_id"`
+	ServerID uuid.UUID   `json:"server_id"`
+	RoomID   uuid.UUID   `json:"room_id"`
+	Metric   string      `json:"metric"`
+	Value    int64       `json:"value"`
+}
+
 type Attachment struct {
 	ID          uuid.UUID   `json:"id"`
 	OwnerID     uuid.UUID   `json:"owner_id"`
@@ -19,6 +28,35 @@ type Attachment struct {
 	SizeBytes   int64       `json:"size_bytes"`
 	MessageID   pgtype.UUID `json:"message_id"`
 	CreatedAt   time.Time   `json:"created_at"`
+	DmMessageID pgtype.UUID `json:"dm_message_id"`
+}
+
+type DmConversation struct {
+	ID            uuid.UUID          `json:"id"`
+	UserAID       uuid.UUID          `json:"user_a_id"`
+	UserBID       uuid.UUID          `json:"user_b_id"`
+	LastMessageAt pgtype.Timestamptz `json:"last_message_at"`
+	CreatedAt     time.Time          `json:"created_at"`
+}
+
+type DmMessage struct {
+	ID               uuid.UUID          `json:"id"`
+	DmConversationID uuid.UUID          `json:"dm_conversation_id"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Content          string             `json:"content"`
+	ReplyToMessageID pgtype.UUID        `json:"reply_to_message_id"`
+	ReplyToUsername  pgtype.Text        `json:"reply_to_username"`
+	ReplyToContent   pgtype.Text        `json:"reply_to_content"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type DmMessageReaction struct {
+	MessageID uuid.UUID `json:"message_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	Emoji     string    `json:"emoji"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type Message struct {
@@ -47,6 +85,19 @@ type PasswordResetToken struct {
 	TokenHash string    `json:"token_hash"`
 	ExpiresAt time.Time `json:"expires_at"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+type PushSubscription struct {
+	ID                  uuid.UUID          `json:"id"`
+	UserID              uuid.UUID          `json:"user_id"`
+	Endpoint            string             `json:"endpoint"`
+	P256dh              string             `json:"p256dh"`
+	Auth                string             `json:"auth"`
+	UserAgent           string             `json:"user_agent"`
+	ConsecutiveFailures int32              `json:"consecutive_failures"`
+	LastErrorAt         pgtype.Timestamptz `json:"last_error_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
 }
 
 type Room struct {
@@ -78,4 +129,44 @@ type User struct {
 	StatusText    string             `json:"status_text"`
 	AvatarKey     string             `json:"avatar_key"`
 	AvatarVersion int32              `json:"avatar_version"`
+	Timezone      string             `json:"timezone"`
+}
+
+type VoiceCopresenceDaily struct {
+	DayUtc         pgtype.Date `json:"day_utc"`
+	UserAID        uuid.UUID   `json:"user_a_id"`
+	UserBID        uuid.UUID   `json:"user_b_id"`
+	OverlapSeconds int32       `json:"overlap_seconds"`
+}
+
+type VoiceParticipationSession struct {
+	ID                    uuid.UUID          `json:"id"`
+	LivekitParticipantSid string             `json:"livekit_participant_sid"`
+	LivekitRoomSid        pgtype.Text        `json:"livekit_room_sid"`
+	ServerID              pgtype.UUID        `json:"server_id"`
+	RoomID                pgtype.UUID        `json:"room_id"`
+	DmConversationID      pgtype.UUID        `json:"dm_conversation_id"`
+	UserID                uuid.UUID          `json:"user_id"`
+	JoinedAt              time.Time          `json:"joined_at"`
+	LeftAt                pgtype.Timestamptz `json:"left_at"`
+	DurationSeconds       pgtype.Int4        `json:"duration_seconds"`
+	AwaySeconds           int32              `json:"away_seconds"`
+	ScreenShareSeconds    int32              `json:"screen_share_seconds"`
+	CameraSeconds         int32              `json:"camera_seconds"`
+	MutedSeconds          int32              `json:"muted_seconds"`
+	ClientPlatform        string             `json:"client_platform"`
+	OpenSource            string             `json:"open_source"`
+	CloseSource           pgtype.Text        `json:"close_source"`
+}
+
+type VoiceRoomSession struct {
+	LivekitRoomSid   string             `json:"livekit_room_sid"`
+	ServerID         pgtype.UUID        `json:"server_id"`
+	RoomID           pgtype.UUID        `json:"room_id"`
+	DmConversationID pgtype.UUID        `json:"dm_conversation_id"`
+	StartedAt        time.Time          `json:"started_at"`
+	EndedAt          pgtype.Timestamptz `json:"ended_at"`
+	DurationSeconds  pgtype.Int4        `json:"duration_seconds"`
+	PeakParticipants int32              `json:"peak_participants"`
+	CloseReason      pgtype.Text        `json:"close_reason"`
 }
