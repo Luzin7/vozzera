@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func CanonicalPair(a, b uuid.UUID) (uuid.UUID, uuid.UUID) {
@@ -24,17 +25,17 @@ func NewConversationService(repo Repository) *ConversationService {
 	return &ConversationService{repo: repo}
 }
 
-func (s *ConversationService) Open(ctx context.Context, callerID, peerID uuid.UUID) (GetConversationSummaryForUserRow, error) {
+func (s *ConversationService) Open(ctx context.Context, callerID, peerID uuid.UUID) (ListConversationSummariesRow, error) {
 	if peerID == uuid.Nil || callerID == peerID {
-		return GetConversationSummaryForUserRow{}, ErrSelfDM
+		return ListConversationSummariesRow{}, ErrSelfDM
 	}
 
 	exists, err := s.repo.UserExists(ctx, peerID)
 	if err != nil {
-		return GetConversationSummaryForUserRow{}, ErrConversationOp(err)
+		return ListConversationSummariesRow{}, ErrConversationOp(err)
 	}
 	if !exists {
-		return GetConversationSummaryForUserRow{}, ErrPeerNotFound
+		return ListConversationSummariesRow{}, ErrPeerNotFound
 	}
 
 	userA, userB := CanonicalPair(callerID, peerID)
@@ -43,26 +44,37 @@ func (s *ConversationService) Open(ctx context.Context, callerID, peerID uuid.UU
 		UserBID: userB,
 	})
 	if err != nil {
-		return GetConversationSummaryForUserRow{}, ErrConversationOp(err)
+		return ListConversationSummariesRow{}, ErrConversationOp(err)
 	}
 
-	summary, err := s.repo.GetConversationSummaryForUser(ctx, GetConversationSummaryForUserParams{
-		UserID: callerID,
-		ID:     conv.ID,
-	})
+	summary, err := s.summaryForConversation(ctx, callerID, conv.ID)
 	if err != nil {
-		return GetConversationSummaryForUserRow{}, ErrConversationOp(err)
+		return ListConversationSummariesRow{}, ErrConversationOp(err)
 	}
 	return summary, nil
 }
 
-func (s *ConversationService) List(ctx context.Context, callerID uuid.UUID) ([]ListConversationsForUserRow, error) {
-	rows, err := s.repo.ListConversationsForUser(ctx, callerID)
+func (s *ConversationService) summaryForConversation(ctx context.Context, userID, conversationID uuid.UUID) (ListConversationSummariesRow, error) {
+	rows, err := s.repo.ListConversationSummaries(ctx, ListConversationSummariesParams{
+		UserID:         userID,
+		ConversationID: pgtype.UUID{Bytes: conversationID, Valid: true},
+	})
+	if err != nil {
+		return ListConversationSummariesRow{}, err
+	}
+	if len(rows) == 0 {
+		return ListConversationSummariesRow{}, pgx.ErrNoRows
+	}
+	return rows[0], nil
+}
+
+func (s *ConversationService) List(ctx context.Context, callerID uuid.UUID) ([]ListConversationSummariesRow, error) {
+	rows, err := s.repo.ListConversationSummaries(ctx, ListConversationSummariesParams{UserID: callerID})
 	if err != nil {
 		return nil, ErrConversationOp(err)
 	}
 	if rows == nil {
-		return []ListConversationsForUserRow{}, nil
+		return []ListConversationSummariesRow{}, nil
 	}
 	return rows, nil
 }

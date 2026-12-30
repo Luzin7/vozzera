@@ -11,8 +11,7 @@ type Repository interface {
 	UserExists(ctx context.Context, id uuid.UUID) (bool, error)
 	GetOrCreateConversation(ctx context.Context, arg GetOrCreateConversationParams) (DmConversation, error)
 	GetConversationForParticipant(ctx context.Context, arg GetConversationForParticipantParams) (DmConversation, error)
-	GetConversationSummaryForUser(ctx context.Context, arg GetConversationSummaryForUserParams) (GetConversationSummaryForUserRow, error)
-	ListConversationsForUser(ctx context.Context, userID uuid.UUID) ([]ListConversationsForUserRow, error)
+	ListConversationSummaries(ctx context.Context, arg ListConversationSummariesParams) ([]ListConversationSummariesRow, error)
 	CreateDMMessage(ctx context.Context, arg CreateDMMessageParams) (CreateDMMessageRow, error)
 	TouchConversationLastMessage(ctx context.Context, arg TouchConversationLastMessageParams) error
 	GetDMReplyTarget(ctx context.Context, arg GetDMReplyTargetParams) (GetDMReplyTargetRow, error)

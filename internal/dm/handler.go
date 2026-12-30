@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	nextBeforeHeader = "X-Next-Before"
-	maxBodyBytes     = 4096
+	nextBeforeHeader     = "X-Next-Before"
+	maxBodyBytes         = 4096
+	errMsgUnauthorized   = "Não autenticado"
+	errMsgInvalidPayload = "Payload inválido"
 )
 
 type openConversationRequest struct {
@@ -72,13 +74,13 @@ func RegisterHandlers(mux *http.ServeMux, deps Deps) {
 func (h *Handler) handleOpenConversation(w http.ResponseWriter, r *http.Request) {
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Não autenticado", http.StatusUnauthorized)
+		http.Error(w, errMsgUnauthorized, http.StatusUnauthorized)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req openConversationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Payload inválido", http.StatusBadRequest)
+		http.Error(w, errMsgInvalidPayload, http.StatusBadRequest)
 		return
 	}
 	row, err := h.conversations.Open(r.Context(), claims.UserID, req.PeerUserID)
@@ -92,7 +94,7 @@ func (h *Handler) handleOpenConversation(w http.ResponseWriter, r *http.Request)
 func (h *Handler) handleListConversations(w http.ResponseWriter, r *http.Request) {
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Não autenticado", http.StatusUnauthorized)
+		http.Error(w, errMsgUnauthorized, http.StatusUnauthorized)
 		return
 	}
 	rows, err := h.conversations.List(r.Context(), claims.UserID)
@@ -106,7 +108,7 @@ func (h *Handler) handleListConversations(w http.ResponseWriter, r *http.Request
 func (h *Handler) handleGetMessages(w http.ResponseWriter, r *http.Request) {
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Não autenticado", http.StatusUnauthorized)
+		http.Error(w, errMsgUnauthorized, http.StatusUnauthorized)
 		return
 	}
 	convID, err := uuid.Parse(r.PathValue("id"))
@@ -144,7 +146,7 @@ func (h *Handler) handleUpdateMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	var req updateMessageRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Payload inválido", http.StatusBadRequest)
+		http.Error(w, errMsgInvalidPayload, http.StatusBadRequest)
 		return
 	}
 	msg, err := h.updateMessage.Execute(r.Context(), UpdateMessageInput{
@@ -211,7 +213,7 @@ func parseReactionRequest(w http.ResponseWriter, r *http.Request) (ReactionInput
 	}
 	var req reactionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Payload inválido", http.StatusBadRequest)
+		http.Error(w, errMsgInvalidPayload, http.StatusBadRequest)
 		return ReactionInput{}, false
 	}
 	return ReactionInput{
@@ -226,7 +228,7 @@ func parseReactionRequest(w http.ResponseWriter, r *http.Request) (ReactionInput
 func messageRequestContext(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, httpx.UserClaims, bool) {
 	claims, ok := httpx.UserFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Não autenticado", http.StatusUnauthorized)
+		http.Error(w, errMsgUnauthorized, http.StatusUnauthorized)
 		return uuid.Nil, uuid.Nil, httpx.UserClaims{}, false
 	}
 	convID, err := uuid.Parse(r.PathValue("id"))

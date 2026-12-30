@@ -14,7 +14,7 @@ FROM dm_conversations
 WHERE id = sqlc.arg(id)::uuid
     AND (user_a_id = sqlc.arg(user_id)::uuid OR user_b_id = sqlc.arg(user_id)::uuid);
 
--- name: GetConversationSummaryForUser :one
+-- name: ListConversationSummaries :many
 SELECT
     c.id,
     c.user_a_id,
@@ -40,36 +40,8 @@ LEFT JOIN LATERAL (
     ORDER BY m.created_at DESC, m.id DESC
     LIMIT 1
 ) lm ON true
-WHERE c.id = sqlc.arg(id)::uuid
-    AND (c.user_a_id = sqlc.arg(user_id)::uuid OR c.user_b_id = sqlc.arg(user_id)::uuid);
-
--- name: ListConversationsForUser :many
-SELECT
-    c.id,
-    c.user_a_id,
-    c.user_b_id,
-    c.last_message_at,
-    c.created_at,
-    peer.id AS peer_user_id,
-    peer.username AS peer_username,
-    peer.display_name AS peer_display_name,
-    peer.avatar_key AS peer_avatar_key,
-    peer.avatar_version AS peer_avatar_version,
-    (lm.id IS NOT NULL)::boolean AS has_last_message,
-    COALESCE(lm.id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS last_message_id,
-    COALESCE(lm.user_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS last_message_user_id,
-    COALESCE(lm.content, '')::text AS last_message_content,
-    COALESCE(lm.created_at, 'epoch'::timestamptz)::timestamptz AS last_message_created_at
-FROM dm_conversations c
-JOIN users peer ON peer.id = CASE WHEN c.user_a_id = sqlc.arg(user_id)::uuid THEN c.user_b_id ELSE c.user_a_id END
-LEFT JOIN LATERAL (
-    SELECT m.id, m.user_id, m.content, m.created_at
-    FROM dm_messages m
-    WHERE m.dm_conversation_id = c.id AND m.deleted_at IS NULL
-    ORDER BY m.created_at DESC, m.id DESC
-    LIMIT 1
-) lm ON true
-WHERE c.user_a_id = sqlc.arg(user_id)::uuid OR c.user_b_id = sqlc.arg(user_id)::uuid
+WHERE (c.user_a_id = sqlc.arg(user_id)::uuid OR c.user_b_id = sqlc.arg(user_id)::uuid)
+    AND (c.id = sqlc.narg(conversation_id)::uuid OR sqlc.narg(conversation_id)::uuid IS NULL)
 ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC;
 
 -- name: CreateDMMessage :one

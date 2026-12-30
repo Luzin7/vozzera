@@ -6,7 +6,6 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/shared/messaging"
 	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type PeerResponse struct {
@@ -31,47 +30,40 @@ type ConversationResponse struct {
 	CreatedAt     string               `json:"created_at"`
 }
 
-func presentConversation(id uuid.UUID, lastMsgAt pgtype.Timestamptz, createdAt time.Time, peer PeerResponse, hasLast bool, lmID, lmUserID uuid.UUID, lmContent string, lmCreatedAt time.Time) ConversationResponse {
+func presentConversation(row ListConversationSummariesRow) ConversationResponse {
 	resp := ConversationResponse{
-		ID:        id,
-		Peer:      peer,
-		CreatedAt: createdAt.Format(time.RFC3339),
+		ID: row.ID,
+		Peer: PeerResponse{
+			UserID:      row.PeerUserID,
+			Username:    row.PeerUsername,
+			DisplayName: row.PeerDisplayName,
+			AvatarURL:   profile.AvatarURL(row.PeerUserID, row.PeerAvatarKey, row.PeerAvatarVersion),
+		},
+		CreatedAt: row.CreatedAt.Format(time.RFC3339),
 	}
-	if lastMsgAt.Valid {
-		ts := lastMsgAt.Time.Format(time.RFC3339)
+	if row.LastMessageAt.Valid {
+		ts := row.LastMessageAt.Time.Format(time.RFC3339)
 		resp.LastMessageAt = &ts
 	}
-	if hasLast {
+	if row.HasLastMessage {
 		resp.LastMessage = &LastMessageResponse{
-			ID:        lmID,
-			UserID:    lmUserID,
-			Content:   lmContent,
-			CreatedAt: lmCreatedAt.Format(time.RFC3339),
+			ID:        row.LastMessageID,
+			UserID:    row.LastMessageUserID,
+			Content:   row.LastMessageContent,
+			CreatedAt: row.LastMessageCreatedAt.Format(time.RFC3339),
 		}
 	}
 	return resp
 }
 
-func ConversationPresenter(row GetConversationSummaryForUserRow) ConversationResponse {
-	peer := PeerResponse{
-		UserID:      row.PeerUserID,
-		Username:    row.PeerUsername,
-		DisplayName: row.PeerDisplayName,
-		AvatarURL:   profile.AvatarURL(row.PeerUserID, row.PeerAvatarKey, row.PeerAvatarVersion),
-	}
-	return presentConversation(row.ID, row.LastMessageAt, row.CreatedAt, peer, row.HasLastMessage, row.LastMessageID, row.LastMessageUserID, row.LastMessageContent, row.LastMessageCreatedAt)
+func ConversationPresenter(row ListConversationSummariesRow) ConversationResponse {
+	return presentConversation(row)
 }
 
-func ConversationsPresenter(rows []ListConversationsForUserRow) []ConversationResponse {
+func ConversationsPresenter(rows []ListConversationSummariesRow) []ConversationResponse {
 	result := make([]ConversationResponse, 0, len(rows))
 	for _, row := range rows {
-		peer := PeerResponse{
-			UserID:      row.PeerUserID,
-			Username:    row.PeerUsername,
-			DisplayName: row.PeerDisplayName,
-			AvatarURL:   profile.AvatarURL(row.PeerUserID, row.PeerAvatarKey, row.PeerAvatarVersion),
-		}
-		result = append(result, presentConversation(row.ID, row.LastMessageAt, row.CreatedAt, peer, row.HasLastMessage, row.LastMessageID, row.LastMessageUserID, row.LastMessageContent, row.LastMessageCreatedAt))
+		result = append(result, presentConversation(row))
 	}
 	return result
 }

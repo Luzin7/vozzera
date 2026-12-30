@@ -41,8 +41,7 @@ type fakeDMRepo struct {
 	userExistsFn        func(context.Context, uuid.UUID) (bool, error)
 	getOrCreateFn       func(context.Context, GetOrCreateConversationParams) (DmConversation, error)
 	getForParticipantFn func(context.Context, GetConversationForParticipantParams) (DmConversation, error)
-	getSummaryFn        func(context.Context, GetConversationSummaryForUserParams) (GetConversationSummaryForUserRow, error)
-	listConversationsFn func(context.Context, uuid.UUID) ([]ListConversationsForUserRow, error)
+	listSummariesFn     func(context.Context, ListConversationSummariesParams) ([]ListConversationSummariesRow, error)
 	createMsgFn         func(context.Context, CreateDMMessageParams) (CreateDMMessageRow, error)
 	touchFn             func(context.Context, TouchConversationLastMessageParams) error
 	getReplyTargetFn    func(context.Context, GetDMReplyTargetParams) (GetDMReplyTargetRow, error)
@@ -76,15 +75,9 @@ func (f *fakeDMRepo) GetConversationForParticipant(ctx context.Context, arg GetC
 	}
 	return DmConversation{}, pgx.ErrNoRows
 }
-func (f *fakeDMRepo) GetConversationSummaryForUser(ctx context.Context, arg GetConversationSummaryForUserParams) (GetConversationSummaryForUserRow, error) {
-	if f.getSummaryFn != nil {
-		return f.getSummaryFn(ctx, arg)
-	}
-	return GetConversationSummaryForUserRow{ID: arg.ID}, nil
-}
-func (f *fakeDMRepo) ListConversationsForUser(ctx context.Context, userID uuid.UUID) ([]ListConversationsForUserRow, error) {
-	if f.listConversationsFn != nil {
-		return f.listConversationsFn(ctx, userID)
+func (f *fakeDMRepo) ListConversationSummaries(ctx context.Context, arg ListConversationSummariesParams) ([]ListConversationSummariesRow, error) {
+	if f.listSummariesFn != nil {
+		return f.listSummariesFn(ctx, arg)
 	}
 	return nil, nil
 }

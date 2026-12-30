@@ -166,82 +166,6 @@ func (q *Queries) GetConversationForParticipant(ctx context.Context, arg GetConv
 	return i, err
 }
 
-const getConversationSummaryForUser = `-- name: GetConversationSummaryForUser :one
-SELECT
-    c.id,
-    c.user_a_id,
-    c.user_b_id,
-    c.last_message_at,
-    c.created_at,
-    peer.id AS peer_user_id,
-    peer.username AS peer_username,
-    peer.display_name AS peer_display_name,
-    peer.avatar_key AS peer_avatar_key,
-    peer.avatar_version AS peer_avatar_version,
-    (lm.id IS NOT NULL)::boolean AS has_last_message,
-    COALESCE(lm.id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS last_message_id,
-    COALESCE(lm.user_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS last_message_user_id,
-    COALESCE(lm.content, '')::text AS last_message_content,
-    COALESCE(lm.created_at, 'epoch'::timestamptz)::timestamptz AS last_message_created_at
-FROM dm_conversations c
-JOIN users peer ON peer.id = CASE WHEN c.user_a_id = $1::uuid THEN c.user_b_id ELSE c.user_a_id END
-LEFT JOIN LATERAL (
-    SELECT m.id, m.user_id, m.content, m.created_at
-    FROM dm_messages m
-    WHERE m.dm_conversation_id = c.id AND m.deleted_at IS NULL
-    ORDER BY m.created_at DESC, m.id DESC
-    LIMIT 1
-) lm ON true
-WHERE c.id = $2::uuid
-    AND (c.user_a_id = $1::uuid OR c.user_b_id = $1::uuid)
-`
-
-type GetConversationSummaryForUserParams struct {
-	UserID uuid.UUID `json:"user_id"`
-	ID     uuid.UUID `json:"id"`
-}
-
-type GetConversationSummaryForUserRow struct {
-	ID                   uuid.UUID          `json:"id"`
-	UserAID              uuid.UUID          `json:"user_a_id"`
-	UserBID              uuid.UUID          `json:"user_b_id"`
-	LastMessageAt        pgtype.Timestamptz `json:"last_message_at"`
-	CreatedAt            time.Time          `json:"created_at"`
-	PeerUserID           uuid.UUID          `json:"peer_user_id"`
-	PeerUsername         string             `json:"peer_username"`
-	PeerDisplayName      string             `json:"peer_display_name"`
-	PeerAvatarKey        string             `json:"peer_avatar_key"`
-	PeerAvatarVersion    int32              `json:"peer_avatar_version"`
-	HasLastMessage       bool               `json:"has_last_message"`
-	LastMessageID        uuid.UUID          `json:"last_message_id"`
-	LastMessageUserID    uuid.UUID          `json:"last_message_user_id"`
-	LastMessageContent   string             `json:"last_message_content"`
-	LastMessageCreatedAt time.Time          `json:"last_message_created_at"`
-}
-
-func (q *Queries) GetConversationSummaryForUser(ctx context.Context, arg GetConversationSummaryForUserParams) (GetConversationSummaryForUserRow, error) {
-	row := q.db.QueryRow(ctx, getConversationSummaryForUser, arg.UserID, arg.ID)
-	var i GetConversationSummaryForUserRow
-	err := row.Scan(
-		&i.ID,
-		&i.UserAID,
-		&i.UserBID,
-		&i.LastMessageAt,
-		&i.CreatedAt,
-		&i.PeerUserID,
-		&i.PeerUsername,
-		&i.PeerDisplayName,
-		&i.PeerAvatarKey,
-		&i.PeerAvatarVersion,
-		&i.HasLastMessage,
-		&i.LastMessageID,
-		&i.LastMessageUserID,
-		&i.LastMessageContent,
-		&i.LastMessageCreatedAt,
-	)
-	return i, err
-}
-
 const getDMAuthorProfile = `-- name: GetDMAuthorProfile :one
 SELECT display_name, avatar_key, avatar_version FROM users WHERE id = $1
 `
@@ -580,7 +504,7 @@ func (q *Queries) GetOrCreateConversation(ctx context.Context, arg GetOrCreateCo
 	return i, err
 }
 
-const listConversationsForUser = `-- name: ListConversationsForUser :many
+const listConversationSummaries = `-- name: ListConversationSummaries :many
 SELECT
     c.id,
     c.user_a_id,
@@ -606,11 +530,17 @@ LEFT JOIN LATERAL (
     ORDER BY m.created_at DESC, m.id DESC
     LIMIT 1
 ) lm ON true
-WHERE c.user_a_id = $1::uuid OR c.user_b_id = $1::uuid
+WHERE (c.user_a_id = $1::uuid OR c.user_b_id = $1::uuid)
+    AND (c.id = $2::uuid OR $2::uuid IS NULL)
 ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
 `
 
-type ListConversationsForUserRow struct {
+type ListConversationSummariesParams struct {
+	UserID         uuid.UUID   `json:"user_id"`
+	ConversationID pgtype.UUID `json:"conversation_id"`
+}
+
+type ListConversationSummariesRow struct {
 	ID                   uuid.UUID          `json:"id"`
 	UserAID              uuid.UUID          `json:"user_a_id"`
 	UserBID              uuid.UUID          `json:"user_b_id"`
@@ -628,15 +558,15 @@ type ListConversationsForUserRow struct {
 	LastMessageCreatedAt time.Time          `json:"last_message_created_at"`
 }
 
-func (q *Queries) ListConversationsForUser(ctx context.Context, userID uuid.UUID) ([]ListConversationsForUserRow, error) {
-	rows, err := q.db.Query(ctx, listConversationsForUser, userID)
+func (q *Queries) ListConversationSummaries(ctx context.Context, arg ListConversationSummariesParams) ([]ListConversationSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listConversationSummaries, arg.UserID, arg.ConversationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListConversationsForUserRow
+	var items []ListConversationSummariesRow
 	for rows.Next() {
-		var i ListConversationsForUserRow
+		var i ListConversationSummariesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserAID,
