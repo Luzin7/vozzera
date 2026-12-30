@@ -21,6 +21,8 @@ var enforcedJSONRoutes = []struct{ method, path string }{
 	{http.MethodPost, "/api/rooms/room-1/messages/msg-1/reactions"},
 	{http.MethodDelete, "/api/rooms/room-1/messages/msg-1/reactions"},
 	{http.MethodPost, "/api/voice/token"},
+	{http.MethodPost, "/api/push/subscriptions"},
+	{http.MethodDelete, "/api/push/subscriptions"},
 }
 
 func TestJSONContentTypeGuard_RejectsMissingContentTypeOnEveryEnforcedRoute(t *testing.T) {

@@ -141,11 +141,12 @@ func (s *memoryVoiceRoomState) Join(_ context.Context, in JoinInput) (JoinResult
 	if s.presence[roomID] == nil {
 		s.presence[roomID] = make(map[string]Participant)
 	}
+	_, existed := s.presence[roomID][p.SID]
 	s.presence[roomID][p.SID] = p
 	s.revisions[roomID]++
 	s.openSessionLocked(roomID, in.RoomCreatedAt, at)
 
-	return JoinResult{Participants: s.participantsLocked(roomID), ClearedAway: s.clearAwayOnJoinLocked(p.UserID, at), SessionStartedAt: s.sessionLocked(roomID)}, nil
+	return JoinResult{Participants: s.participantsLocked(roomID), ClearedAway: s.clearAwayOnJoinLocked(p.UserID, at), SessionStartedAt: s.sessionLocked(roomID), IsNew: !existed}, nil
 }
 
 func (s *memoryVoiceRoomState) clearAwayOnJoinLocked(rawUserID string, at time.Time) *AwayEntry {

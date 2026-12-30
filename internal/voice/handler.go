@@ -24,6 +24,7 @@ type VoiceDeps struct {
 	Publisher  realtime.Publisher
 	Leaves     *RecentLeaves
 	Tracker    Tracker
+	Notifier   PushNotifier
 }
 
 type Handler struct {
@@ -34,7 +35,7 @@ type Handler struct {
 func RegisterHandlers(mux *http.ServeMux, deps VoiceDeps) {
 	h := &Handler{
 		token:   NewTokenService(deps.Access, deps.Issuer, deps.LiveKitURL),
-		webhook: NewWebhookHandler(deps.ApiKey, deps.ApiSecret, deps.State, deps.Publisher, deps.Leaves, deps.Tracker),
+		webhook: NewWebhookHandler(deps.ApiKey, deps.ApiSecret, deps.State, deps.Publisher, deps.Leaves, deps.Tracker, WithPushNotifier(deps.Notifier)),
 	}
 	h.webhook.lister = NewLiveKitRoomLister(deps.LiveKitURL, deps.ApiKey, deps.ApiSecret)
 

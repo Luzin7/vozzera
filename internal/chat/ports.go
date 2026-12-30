@@ -39,3 +39,14 @@ type AttachmentRepository interface {
 	ClaimAttachment(context.Context, ClaimAttachmentParams) (ClaimAttachmentRow, error)
 	GetMessageAttachments(context.Context, []uuid.UUID) ([]GetMessageAttachmentsRow, error)
 }
+
+type MessagePushEvent struct {
+	RoomID   uuid.UUID
+	SenderID uuid.UUID
+	Username string
+	Content  string
+}
+
+type PushNotifier interface {
+	NotifyMessage(event MessagePushEvent)
+}

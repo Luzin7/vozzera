@@ -34,16 +34,31 @@ type SendMessageOutput struct {
 	CreatedAt time.Time
 	ReplyTo   *ReplyToPayload
 }
+type SendMessageOption func(*SendMessageService)
+
+func WithPushNotifier(notifier PushNotifier) SendMessageOption {
+	return func(s *SendMessageService) {
+		s.notifier = notifier
+	}
+}
+
 type SendMessageService struct {
 	repo          Repository
 	publisher     realtime.Publisher
 	transactor    Transactor
 	signer        AttachmentSigner
 	attachmentTTL time.Duration
+	notifier      PushNotifier
 }
 
-func NewSendMessageService(repo Repository, publisher realtime.Publisher) *SendMessageService {
-	return &SendMessageService{repo: repo, publisher: publisher}
+func NewSendMessageService(repo Repository, publisher realtime.Publisher, opts ...SendMessageOption) *SendMessageService {
+	s := &SendMessageService{repo: repo, publisher: publisher}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 func (s *SendMessageService) ConfigureAttachments(tx Transactor, signer AttachmentSigner, ttl time.Duration) {
@@ -121,6 +136,14 @@ func (s *SendMessageService) Execute(ctx context.Context, in SendMessageInput) (
 	err = s.publisher.Publish(ctx, topic, env)
 	if err != nil {
 		log.Printf("Erro ao publicar mensagem: %v", err)
+	}
+	if s.notifier != nil {
+		s.notifier.NotifyMessage(MessagePushEvent{
+			RoomID:   msg.RoomID,
+			SenderID: in.UserID,
+			Username: in.Username,
+			Content:  msg.Content.String,
+		})
 	}
 
 	return SendMessageOutput{

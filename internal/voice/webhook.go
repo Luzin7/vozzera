@@ -15,6 +15,14 @@ import (
 
 const maxWebhookBodyBytes = 1 << 16 // 64 KB
 
+type WebhookOption func(*WebhookHandler)
+
+func WithPushNotifier(notifier PushNotifier) WebhookOption {
+	return func(h *WebhookHandler) {
+		h.notifier = notifier
+	}
+}
+
 type WebhookHandler struct {
 	keyProvider auth.KeyProvider
 	state       VoiceRoomState
@@ -23,13 +31,14 @@ type WebhookHandler struct {
 	leaves      *RecentLeaves
 	lister      RoomLister
 	tracker     Tracker
+	notifier    PushNotifier
 }
 
-func NewWebhookHandler(apiKey, apiSecret string, state VoiceRoomState, publisher realtime.Publisher, leaves *RecentLeaves, tracker Tracker) *WebhookHandler {
+func NewWebhookHandler(apiKey, apiSecret string, state VoiceRoomState, publisher realtime.Publisher, leaves *RecentLeaves, tracker Tracker, opts ...WebhookOption) *WebhookHandler {
 	if leaves == nil {
 		leaves = NewRecentLeaves()
 	}
-	return &WebhookHandler{
+	h := &WebhookHandler{
 		keyProvider: auth.NewSimpleKeyProvider(apiKey, apiSecret),
 		state:       state,
 		publisher:   publisher,
@@ -37,6 +46,12 @@ func NewWebhookHandler(apiKey, apiSecret string, state VoiceRoomState, publisher
 		leaves:      leaves,
 		tracker:     tracker,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 func participantFromEvent(p *livekit.ParticipantInfo) Participant {
@@ -159,6 +174,15 @@ func (h *WebhookHandler) handleJoined(ctx context.Context, roomID uuid.UUID, roo
 		logAwayCleared(*result.ClearedAway, "joined")
 		_ = h.events.publishCurrentAwayList(ctx, roomID)
 		h.events.publishEnded(ctx, result.ClearedAway.RoomID, result.ClearedAway.UserID, AwayEndedReturned)
+	}
+	if result.IsNew && h.notifier != nil {
+		if userID, parseErr := uuid.Parse(p.UserID); parseErr == nil {
+			h.notifier.NotifyVoiceJoin(VoiceJoinPushEvent{
+				RoomID:   roomID,
+				UserID:   userID,
+				Username: p.Username,
+			})
+		}
 	}
 	h.trackParticipantJoined(ctx, roomID, roomSID, p, at, roomCreatedAt, int32(len(result.Participants)))
 	if result.ClearedAway != nil {

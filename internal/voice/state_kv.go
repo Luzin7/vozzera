@@ -157,7 +157,7 @@ func (s *kvVoiceRoomState) Join(ctx context.Context, in JoinInput) (JoinResult, 
 	if err != nil {
 		return JoinResult{}, err
 	}
-	if len(reply) != 4 {
+	if len(reply) != 5 {
 		return JoinResult{}, errUnexpectedScriptReply
 	}
 
@@ -173,7 +173,11 @@ func (s *kvVoiceRoomState) Join(ctx context.Context, in JoinInput) (JoinResult, 
 	if err != nil {
 		return JoinResult{}, err
 	}
-	return JoinResult{Participants: participants, ClearedAway: cleared, SessionStartedAt: startedAt}, nil
+	isNew, err := boolFlagFrom(reply[4])
+	if err != nil {
+		return JoinResult{}, err
+	}
+	return JoinResult{Participants: participants, ClearedAway: cleared, SessionStartedAt: startedAt, IsNew: isNew}, nil
 }
 
 func (s *kvVoiceRoomState) Leave(ctx context.Context, in LeaveInput) (LeaveResult, error) {
@@ -721,4 +725,12 @@ func removedAwayFrom(reply []any, userID uuid.UUID) (*AwayEntry, error) {
 		return nil, err
 	}
 	return &entry, nil
+}
+
+func boolFlagFrom(value any) (bool, error) {
+	flag, ok := value.(int64)
+	if !ok || (flag != 0 && flag != 1) {
+		return false, errUnexpectedScriptReply
+	}
+	return flag == 1, nil
 }
