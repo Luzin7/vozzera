@@ -21,6 +21,7 @@ type UserClaims struct {
 	ExpiresAt time.Time
 	Role      string
 	Username  string
+	Refreshed bool
 }
 
 func NewSessionAuthenticator(repo Repository, touchWindow, ttl time.Duration) *SessionAuthenticator {
@@ -60,6 +61,7 @@ func (a *SessionAuthenticator) AuthenticateSession(ctx context.Context, sessionI
 			ExpiresAt: newExpiresAt,
 			Role:      session.Role,
 			Username:  session.Username,
+			Refreshed: true,
 		}, nil
 	}
 

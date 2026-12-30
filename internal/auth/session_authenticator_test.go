@@ -74,4 +74,39 @@ func TestAuthenticateSession_ValidSessionReturnsClaims(t *testing.T) {
 	if claims.UserID != userID || claims.Username != "alice" || !claims.ExpiresAt.Equal(expiresAt) {
 		t.Errorf("claims inesperadas: %+v", claims)
 	}
+	if claims.Refreshed {
+		t.Error("Refreshed não deveria ser true fora da janela de renovação")
+	}
+}
+
+func TestAuthenticateSession_WithinTouchWindowMarksRefreshed(t *testing.T) {
+	repo := newFakeRepo()
+	sessionID := uuid.New()
+	oldExpiry := time.Now().Add(30 * time.Minute)
+	touched := false
+	repo.getSessionByID = func(context.Context, uuid.UUID) (GetSessionByIDRow, error) {
+		return GetSessionByIDRow{
+			ID:        sessionID,
+			UserID:    uuid.New(),
+			Username:  "alice",
+			Role:      "user",
+			ExpiresAt: oldExpiry,
+		}, nil
+	}
+	repo.touchSession = func(context.Context, TouchSessionParams) error {
+		touched = true
+		return nil
+	}
+
+	claims, err := NewSessionAuthenticator(repo, time.Hour, 2*time.Hour).AuthenticateSession(context.Background(), sessionID.String())
+
+	if err != nil {
+		t.Fatalf("AuthenticateSession erro: %v", err)
+	}
+	if !touched || !claims.Refreshed {
+		t.Fatalf("esperava TouchSession chamado e Refreshed=true, got touched=%v refreshed=%v", touched, claims.Refreshed)
+	}
+	if !claims.ExpiresAt.After(oldExpiry) {
+		t.Errorf("ExpiresAt = %v, esperava posterior a %v", claims.ExpiresAt, oldExpiry)
+	}
 }

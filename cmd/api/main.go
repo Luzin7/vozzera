@@ -198,20 +198,7 @@ func main() {
 
 	registerHealthHandlers(mux, mailHealth)
 
-	authMw := httpx.Auth(func(ctx context.Context, raw string) (httpx.UserClaims, error) {
-		session, err := sessionAuth.AuthenticateSession(ctx, raw)
-		if err != nil {
-			return httpx.UserClaims{}, err
-		}
-
-		return httpx.UserClaims{
-			UserID:    session.UserID,
-			Username:  session.Username,
-			Role:      session.Role,
-			SessionID: session.ID,
-			ExpiresAt: session.ExpiresAt,
-		}, nil
-	})
+	authMw := newAuthMiddleware(sessionAuth)
 
 	issuer := voice.NewTokenIssuer(cfg.LiveKitAPIKey, cfg.LiveKitAPISecret)
 
@@ -452,6 +439,26 @@ func (l sessionLiveness) ActiveSessionIDs(ctx context.Context, ids []uuid.UUID) 
 
 type sessionRevalidator struct {
 	authenticator *auth.SessionAuthenticator
+}
+
+func newAuthMiddleware(sessionAuth *auth.SessionAuthenticator) func(http.Handler) http.Handler {
+	return httpx.Auth(func(ctx context.Context, raw string) (httpx.UserClaims, error) {
+		session, err := sessionAuth.AuthenticateSession(ctx, raw)
+		if err != nil {
+			return httpx.UserClaims{}, err
+		}
+
+		return httpx.UserClaims{
+			UserID:    session.UserID,
+			Username:  session.Username,
+			Role:      session.Role,
+			SessionID: session.ID,
+			ExpiresAt: session.ExpiresAt,
+			Refreshed: session.Refreshed,
+		}, nil
+	}, httpx.WithSessionRefresher(func(w http.ResponseWriter, claims httpx.UserClaims) {
+		auth.SetSessionCookie(w, claims.SessionID, claims.ExpiresAt)
+	}))
 }
 
 func (r sessionRevalidator) RevalidateSession(ctx context.Context, sessionID uuid.UUID) (time.Time, error) {

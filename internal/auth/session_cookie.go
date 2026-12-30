@@ -10,7 +10,7 @@ import (
 
 const expireImmediately = -1
 
-func setSessionCookie(w http.ResponseWriter, sessionID uuid.UUID, expiresAt time.Time) {
+func SetSessionCookie(w http.ResponseWriter, sessionID uuid.UUID, expiresAt time.Time) {
 	expireLegacyUnpartitionedCookie(w)
 
 	cookie := baseSessionCookie()

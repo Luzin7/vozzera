@@ -133,7 +133,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	setSessionCookie(w, out.SessionID, out.ExpiresAt)
+	SetSessionCookie(w, out.SessionID, out.ExpiresAt)
 
 	httpx.WriteJSON(w, http.StatusOK, LoginPresenter(out))
 }
