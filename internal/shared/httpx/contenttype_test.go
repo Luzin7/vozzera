@@ -13,6 +13,8 @@ var enforcedJSONRoutes = []struct{ method, path string }{
 	{http.MethodPost, "/api/forgot-password"},
 	{http.MethodPost, "/api/reset-password"},
 	{http.MethodPatch, "/api/me"},
+	{http.MethodPatch, "/api/me/timezone"},
+	{http.MethodPost, "/api/activity/app-open"},
 	{http.MethodPost, "/api/rooms"},
 	{http.MethodPatch, "/api/rooms/room-1"},
 	{http.MethodPatch, "/api/rooms/room-1/messages/msg-1"},

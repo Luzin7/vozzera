@@ -2,18 +2,20 @@ package httpx
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 )
 
-const (
-	crossSiteBlockedMessage = "Requisição entre sites bloqueada"
-	voiceWebhookPath        = "/api/voice/webhook"
-)
+const crossSiteBlockedMessage = "Requisição entre sites bloqueada"
+
+var voiceWebhookRoutes = []pathRouteRule{
+	{method: http.MethodPost, segments: []string{"api", "voice", "webhook"}},
+}
 
 func CrossSiteGuard(next http.Handler, allowedOrigins []string) http.Handler {
+	allowlist := newOriginAllowlist(allowedOrigins)
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isBlockedCrossSiteRequest(r, allowedOrigins) {
+		if !isBlockedCrossSiteRequest(r, allowlist) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -21,7 +23,7 @@ func CrossSiteGuard(next http.Handler, allowedOrigins []string) http.Handler {
 	})
 }
 
-func isBlockedCrossSiteRequest(r *http.Request, allowedOrigins []string) bool {
+func isBlockedCrossSiteRequest(r *http.Request, allowlist originAllowlist) bool {
 	if !isMutatingMethod(r.Method) {
 		return false
 	}
@@ -31,15 +33,7 @@ func isBlockedCrossSiteRequest(r *http.Request, allowedOrigins []string) bool {
 	if isVoiceWebhook(r) {
 		return false
 	}
-	return !isAllowlistedOrigin(r, allowedOrigins)
-}
-
-func isAllowlistedOrigin(r *http.Request, allowedOrigins []string) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return false
-	}
-	return slices.Contains(allowedOrigins, origin)
+	return !allowlist.allows(r.Header.Get("Origin"))
 }
 
 func isMutatingMethod(method string) bool {
@@ -51,5 +45,5 @@ func isMutatingMethod(method string) bool {
 }
 
 func isVoiceWebhook(r *http.Request) bool {
-	return r.Method == http.MethodPost && r.URL.Path == voiceWebhookPath
+	return matchesAnyRoute(r, voiceWebhookRoutes)
 }

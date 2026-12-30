@@ -97,10 +97,10 @@ jobs:
         run: |
           set -euo pipefail
           url="$HEALTH_URL"
-          deadline=$(( $(date +%s) + 300 ))
+          deadline=$(( $(date +%s) + 480 ))
           while true; do
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "timeout: ${url} não retornou sha=${GITHUB_SHA} em 300s" >&2
+              echo "timeout: ${url} não retornou sha=${GITHUB_SHA} em 480s" >&2
               exit 1
             fi
             body="$(curl -fsS --max-time 15 "$url" 2>&1)" || {

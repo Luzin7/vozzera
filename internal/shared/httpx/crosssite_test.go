@@ -70,9 +70,9 @@ func TestCrossSiteGuard_RejectsUnlistedOrigin(t *testing.T) {
 		"https://evil.example",
 		"https://vozzera.vercel.app.evil.example",
 		"http://vozzera.vercel.app",
-		"https://vozzera.vercel.app/",
-		"https://VOZZERA.vercel.app",
 		"null",
+		"   ",
+		"/",
 	} {
 		t.Run(origin, func(t *testing.T) {
 			h, called := recordingHandler()
@@ -186,14 +186,86 @@ func TestCrossSiteGuard_WebhookExemptionIsPostOnly(t *testing.T) {
 	}
 }
 
+func TestCrossSiteGuard_NormalizesAllowlistAndIncomingOrigin(t *testing.T) {
+	cases := []struct {
+		name      string
+		allowlist []string
+		origin    string
+		wantCode  int
+	}{
+		{
+			name:      "allowlist with spaces uppercase and trailing slash",
+			allowlist: []string{" https://VOZZERA.vercel.app/ "},
+			origin:    testOrigin,
+			wantCode:  http.StatusOK,
+		},
+		{
+			name:      "incoming origin with trailing slash",
+			allowlist: allowedCrossSiteOrigins,
+			origin:    testOrigin + "/",
+			wantCode:  http.StatusOK,
+		},
+		{
+			name:      "incoming origin uppercase with spaces and trailing slash",
+			allowlist: allowedCrossSiteOrigins,
+			origin:    " https://VOZZERA.vercel.app/ ",
+			wantCode:  http.StatusOK,
+		},
+		{
+			name:      "blank incoming origin never matches blank allowlist entries",
+			allowlist: []string{"", "   ", "/", testOrigin},
+			origin:    "   ",
+			wantCode:  http.StatusForbidden,
+		},
+		{
+			name:      "slash only incoming origin never matches slash allowlist entry",
+			allowlist: []string{"/", testOrigin},
+			origin:    "/",
+			wantCode:  http.StatusForbidden,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, called := recordingHandler()
+			w := serve(CrossSiteGuard(h, tc.allowlist), crossSiteOriginRequest(http.MethodPost, "/api/login", tc.origin))
+			wantCalled := tc.wantCode == http.StatusOK
+			if w.Code != tc.wantCode || *called != wantCalled {
+				t.Fatalf("código = %d, handler chamado = %v, want %d e %v", w.Code, *called, tc.wantCode, wantCalled)
+			}
+		})
+	}
+}
+
 func TestCrossSiteGuard_OtherVoicePathsAreNotExempt(t *testing.T) {
-	for _, path := range []string{"/api/voice/token", "/api/voice/webhook/extra", "/api/voice/webhooks"} {
+	for _, path := range []string{
+		"/api/voice/token",
+		"/api/voice/webhook/extra",
+		"/api/voice/webhooks",
+		"/api/voice/webhook/",
+		"/api/voice%2Fwebhook",
+		"/api/voice/webhook%2Fextra",
+		"/api/voice//webhook",
+	} {
 		t.Run(path, func(t *testing.T) {
 			h, called := recordingHandler()
 			w := serve(CrossSiteGuard(h, allowedCrossSiteOrigins), crossSiteRequest(http.MethodPost, path, "cross-site"))
 
 			if w.Code != http.StatusForbidden || *called {
 				t.Fatalf("código = %d, handler chamado = %v, want 403 e false", w.Code, *called)
+			}
+		})
+	}
+}
+
+func TestCrossSiteGuard_ExemptsVoiceWebhookWithEncodedLiteralSegments(t *testing.T) {
+	for _, path := range []string{"/api/voice/web%68ook", "/%61pi/voice/webhook"} {
+		t.Run(path, func(t *testing.T) {
+			h, called := recordingHandler()
+			w := serve(CrossSiteGuard(h, allowedCrossSiteOrigins), crossSiteRequest(http.MethodPost, path, "cross-site"))
+
+			if w.Code != http.StatusOK || !*called {
+				t.Fatalf("código = %d, handler chamado = %v, want 200 e true", w.Code, *called)
 			}
 		})
 	}

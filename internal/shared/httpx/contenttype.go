@@ -12,17 +12,19 @@ const (
 	pathParamSegment            = "{}"
 )
 
-type jsonRouteRule struct {
+type pathRouteRule struct {
 	method   string
 	segments []string
 }
 
-var jsonRouteRules = []jsonRouteRule{
+var jsonRouteRules = []pathRouteRule{
 	{method: http.MethodPost, segments: []string{"api", "register"}},
 	{method: http.MethodPost, segments: []string{"api", "login"}},
 	{method: http.MethodPost, segments: []string{"api", "forgot-password"}},
 	{method: http.MethodPost, segments: []string{"api", "reset-password"}},
 	{method: http.MethodPatch, segments: []string{"api", "me"}},
+	{method: http.MethodPatch, segments: []string{"api", "me", "timezone"}},
+	{method: http.MethodPost, segments: []string{"api", "activity", "app-open"}},
 	{method: http.MethodPost, segments: []string{"api", "rooms"}},
 	{method: http.MethodPatch, segments: []string{"api", "rooms", pathParamSegment}},
 	{method: http.MethodPatch, segments: []string{"api", "rooms", pathParamSegment, "messages", pathParamSegment}},
@@ -46,11 +48,15 @@ func JSONContentTypeGuard(next http.Handler) http.Handler {
 }
 
 func requiresJSONContentType(r *http.Request) bool {
+	return matchesAnyRoute(r, jsonRouteRules)
+}
+
+func matchesAnyRoute(r *http.Request, rules []pathRouteRule) bool {
 	segments, ok := escapedPathSegments(r.URL.EscapedPath())
 	if !ok {
 		return false
 	}
-	for _, rule := range jsonRouteRules {
+	for _, rule := range rules {
 		if rule.matches(r.Method, segments) {
 			return true
 		}
@@ -58,7 +64,7 @@ func requiresJSONContentType(r *http.Request) bool {
 	return false
 }
 
-func (rule jsonRouteRule) matches(method string, segments []string) bool {
+func (rule pathRouteRule) matches(method string, segments []string) bool {
 	if rule.method != method || len(rule.segments) != len(segments) {
 		return false
 	}
