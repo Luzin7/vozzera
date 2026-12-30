@@ -14,6 +14,7 @@ type RegisterRequest struct {
 	Password   string `json:"password"`
 	Email      string `json:"email"`
 	InviteCode string `json:"invite_code"`
+	Timezone   string `json:"timezone"`
 }
 
 type LoginRequest struct {
@@ -106,6 +107,7 @@ func (h *Handler) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Password:   req.Password,
 		Email:      req.Email,
 		InviteCode: req.InviteCode,
+		Timezone:   req.Timezone,
 	})
 	if err != nil {
 		httpx.WriteError(w, err)

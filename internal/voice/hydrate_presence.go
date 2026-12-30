@@ -28,9 +28,10 @@ type HydratePresenceService struct {
 	emptyObservations    map[uuid.UUID]int
 	pendingRooms         map[uuid.UUID]LiveKitRoom
 	vanishedObservations map[uuid.UUID]int
+	tracker              Tracker
 }
 
-func NewHydratePresenceService(lister RoomLister, state VoiceRoomState, publisher realtime.Publisher) *HydratePresenceService {
+func NewHydratePresenceService(lister RoomLister, state VoiceRoomState, publisher realtime.Publisher, tracker Tracker) *HydratePresenceService {
 	return &HydratePresenceService{
 		lister:               lister,
 		state:                state,
@@ -39,6 +40,7 @@ func NewHydratePresenceService(lister RoomLister, state VoiceRoomState, publishe
 		emptyObservations:    make(map[uuid.UUID]int),
 		pendingRooms:         make(map[uuid.UUID]LiveKitRoom),
 		vanishedObservations: make(map[uuid.UUID]int),
+		tracker:              tracker,
 	}
 }
 
@@ -258,6 +260,9 @@ func (s *HydratePresenceService) sweepRoom(ctx context.Context, roomID uuid.UUID
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), kvOperationTimeout)
 	defer finishCancel()
 	_, err = s.state.Finish(finishCtx, roomID)
+	if err == nil {
+		logTrackingFailure("room_gone", roomID, "", s.tracker.OnRoomGone(ctx, TrackGoneEvent{RoomID: roomID, At: time.Now().UTC()}))
+	}
 	return err
 }
 
@@ -329,6 +334,7 @@ func (s *HydratePresenceService) reconcileRoom(ctx context.Context, room LiveKit
 	}
 
 	s.announcePresence(ctx, roomID, participants, hydrated.SessionStartedAt)
+	s.reconcileTracking(ctx, room, roomID, participants, applyEmpty)
 
 	if s.trackEmptyObservation(roomID, empty, applyEmpty) {
 		s.pendingRooms[roomID] = room
@@ -426,6 +432,33 @@ func (s *HydratePresenceService) announceRemovedAway(ctx context.Context, roomID
 		logAwayCleared(entry, cause)
 		s.events.publishEnded(ctx, roomID, entry.UserID, AwayEndedRoomEmpty)
 	}
+}
+
+func (s *HydratePresenceService) reconcileTracking(ctx context.Context, room LiveKitRoom, roomID uuid.UUID, participants []Participant, applyEmpty bool) {
+	now := time.Now().UTC()
+	if applyEmpty {
+		logTrackingFailure("room_empty", roomID, room.SID, s.tracker.OnRoomGone(ctx, TrackGoneEvent{RoomSID: room.SID, RoomID: roomID, At: now}))
+		return
+	}
+	if room.SID == "" {
+		return
+	}
+	active := make([]TrackActiveParticipant, 0, len(participants))
+	for _, p := range participants {
+		userID, err := uuid.Parse(p.UserID)
+		if err != nil {
+			continue
+		}
+		active = append(active, TrackActiveParticipant{SID: p.SID, UserID: userID})
+	}
+	err := s.tracker.OnReconcileRoom(ctx, TrackReconcileEvent{
+		RoomSID:       room.SID,
+		RoomID:        roomID,
+		RoomCreatedAt: room.CreatedAt,
+		Participants:  active,
+		At:            now,
+	})
+	logTrackingFailure("reconcile_room", roomID, room.SID, err)
 }
 
 func withUUIDIdentity(participants []Participant) []Participant {

@@ -22,6 +22,7 @@ type MeOutput struct {
 	Bio         string
 	StatusText  string
 	AvatarURL   string
+	Timezone    string
 }
 
 type MeService struct {
@@ -42,5 +43,5 @@ func (s *MeService) Execute(ctx context.Context, in MeInput) (MeOutput, error) {
 	}
 
 	avatarURL := profile.AvatarURL(user.ID, user.AvatarKey, user.AvatarVersion)
-	return MeOutput{ID: user.ID, Username: user.Username, Role: user.Role, Email: user.Email, DisplayName: user.DisplayName, Bio: user.Bio, StatusText: user.StatusText, AvatarURL: avatarURL}, nil
+	return MeOutput{ID: user.ID, Username: user.Username, Role: user.Role, Email: user.Email, DisplayName: user.DisplayName, Bio: user.Bio, StatusText: user.StatusText, AvatarURL: avatarURL, Timezone: user.Timezone}, nil
 }

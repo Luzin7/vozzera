@@ -117,3 +117,7 @@ func ErrCreateResetToken(err error) error {
 func ErrResetPassword(err error) error {
 	return httpx.Wrapf(http.StatusInternalServerError, "Erro ao redefinir senha", err)
 }
+
+func ErrInvalidTimezone() error {
+	return httpx.Errorf(http.StatusBadRequest, "Fuso horário inválido")
+}

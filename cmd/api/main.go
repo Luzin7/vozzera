@@ -26,6 +26,7 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/shared/profile"
 	"github.com/Luzin7/vozzera-backend/internal/shared/realtime"
 	"github.com/Luzin7/vozzera-backend/internal/swagger"
+	"github.com/Luzin7/vozzera-backend/internal/tracking"
 	"github.com/Luzin7/vozzera-backend/internal/transport/ws"
 	"github.com/Luzin7/vozzera-backend/internal/upload"
 	"github.com/Luzin7/vozzera-backend/internal/voice"
@@ -105,6 +106,8 @@ func main() {
 
 	instanceID := uuid.New()
 	voiceState := voice.NewKVVoiceRoomState(kvClient, cfg.KeyValueKeyPrefix())
+	trackingSvc := tracking.NewService(tracking.NewPgRepository(pool), tracking.NewKVActiveStateStore(kvClient, cfg.KeyValueKeyPrefix()))
+	voiceTracker := &voiceTrackingAdapter{svc: trackingSvc}
 
 	authQueries := auth.New(pool)
 	chatQueries := chat.New(pool)
@@ -119,8 +122,9 @@ func main() {
 		log.Fatalf("erro ao carregar total de usuários: %v", err)
 	}
 
+	releaseAwaySvc := voice.NewReleaseAwayService(voiceState, hub, voiceTracker)
 	hub.SetPresence(presenceSvc)
-	hub.AddConnectionClosedHook(voice.NewReleaseAwayOnCloseHook(voice.NewReleaseAwayService(voiceState, hub), instanceID))
+	hub.AddConnectionClosedHook(voice.NewReleaseAwayOnCloseHook(releaseAwaySvc, instanceID))
 	go hub.Run()
 
 	sender := chat.NewSendMessageService(chatQueries, hub)
@@ -189,19 +193,21 @@ func main() {
 		defer bgWg.Done()
 		revocationBus.Subscribe(rootCtx, realtime.NewSessionRevocationReceiver(hub, sessionLiveness{queries: authQueries}))
 	}()
+	hydrator := voice.NewHydratePresenceService(voice.NewLiveKitRoomLister(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret), voiceState, hub, voiceTracker)
+	sweepAwaySvc := voice.NewSweepAwayService(voiceState, hub, voiceTracker)
 	go func() {
 		defer bgWg.Done()
 		voice.NewInstanceHeartbeat(voice.InstanceHeartbeatDeps{
 			State:       voiceState,
 			InstanceID:  instanceID,
-			Hydrator:    voice.NewHydratePresenceService(voice.NewLiveKitRoomLister(cfg.LiveKitURL, cfg.LiveKitAPIKey, cfg.LiveKitAPISecret), voiceState, hub),
+			Hydrator:    hydrator,
 			Publisher:   hub,
 			StartedDown: kvStartedDown,
 		}).Run(rootCtx)
 	}()
 	go func() {
 		defer bgWg.Done()
-		voice.NewAwaySweeper(voice.NewSweepAwayService(voiceState, hub)).Run(rootCtx)
+		voice.NewAwaySweeper(sweepAwaySvc).Run(rootCtx)
 	}()
 	go func() {
 		defer bgWg.Done()
@@ -246,6 +252,7 @@ func main() {
 		"/api/voice/webhook":   {Limit: 120, Window: time.Minute},
 		"/api/presence":        {Limit: 60, Window: time.Minute},
 		"/api/me":              {Limit: 60, Window: time.Minute},
+		"/api/activity/":       {Limit: 30, Window: time.Minute},
 		"/api/users/":          {Limit: 600, Window: time.Minute, SharedAcrossPaths: true},
 	}, cfg.ClientIPHeader)
 	logClientIPSource(cfg.ClientIPHeader)
@@ -301,10 +308,13 @@ func main() {
 	})
 
 	recentLeaves := voice.NewRecentLeaves()
+	enterAwaySvc := voice.NewEnterAwayService(voiceState, room.NewRoomAuthorizer(roomQueries), hub, voiceTracker)
+	leaveAwaySvc := voice.NewLeaveAwayService(voiceState, hub, voiceTracker)
+	leaveVoiceSvc := voice.NewLeaveVoiceService(voiceState, hub, recentLeaves, voiceTracker)
 	voice.RegisterAwayHandlers(wsRouter, voice.AwayHandlerDeps{
-		Enter:      voice.NewEnterAwayService(voiceState, room.NewRoomAuthorizer(roomQueries), hub),
-		Leave:      voice.NewLeaveAwayService(voiceState, hub),
-		LeaveVoice: voice.NewLeaveVoiceService(voiceState, hub, recentLeaves),
+		Enter:      enterAwaySvc,
+		Leave:      leaveAwaySvc,
+		LeaveVoice: leaveVoiceSvc,
 		InstanceID: instanceID,
 	})
 
@@ -318,6 +328,11 @@ func main() {
 		State:      voiceState,
 		Publisher:  hub,
 		Leaves:     recentLeaves,
+		Tracker:    voiceTracker,
+	})
+	tracking.RegisterHandlers(mux, tracking.HandlerDeps{
+		Service: trackingSvc,
+		AuthMW:  authMw,
 	})
 	swagger.RegisterHandlers(mux, swagger.HandlerConfig{
 		Enabled:  cfg.SwaggerEnabled,

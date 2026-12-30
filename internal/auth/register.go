@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/Luzin7/vozzera-backend/internal/shared/timezone"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -20,6 +21,7 @@ type RegisterInput struct {
 	Password   string
 	Email      string
 	InviteCode string
+	Timezone   string
 }
 
 type RegisterOutput struct {
@@ -56,6 +58,11 @@ func (s *RegisterService) Execute(ctx context.Context, in RegisterInput) (Regist
 		return RegisterOutput{}, ErrInvalidEmail()
 	}
 
+	tz, err := resolveRegisterTimezone(in.Timezone)
+	if err != nil {
+		return RegisterOutput{}, err
+	}
+
 	hashedPassword, err := HashPassword(in.Password)
 	if err != nil {
 		return RegisterOutput{}, ErrHashPassword(err)
@@ -65,6 +72,7 @@ func (s *RegisterService) Execute(ctx context.Context, in RegisterInput) (Regist
 		Username:     username,
 		Email:        email,
 		PasswordHash: hashedPassword,
+		Timezone:     tz,
 	})
 	if err != nil {
 		return RegisterOutput{}, mapCreateUserError(err)
@@ -73,6 +81,17 @@ func (s *RegisterService) Execute(ctx context.Context, in RegisterInput) (Regist
 	s.observer.UserCreated(ctx)
 
 	return RegisterOutput{ID: user.ID, Username: user.Username}, nil
+}
+
+func resolveRegisterTimezone(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return timezone.DefaultTimezone, nil
+	}
+	tz, err := timezone.Validate(raw)
+	if err != nil {
+		return "", ErrInvalidTimezone()
+	}
+	return tz, nil
 }
 
 func mapCreateUserError(err error) error {

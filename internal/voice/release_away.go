@@ -15,12 +15,13 @@ type ReleaseAwayInput struct {
 }
 
 type ReleaseAwayService struct {
-	state  VoiceRoomState
-	events *awayEvents
+	state   VoiceRoomState
+	events  *awayEvents
+	tracker Tracker
 }
 
-func NewReleaseAwayService(state VoiceRoomState, publisher realtime.Publisher) *ReleaseAwayService {
-	return &ReleaseAwayService{state: state, events: newAwayEvents(state, publisher)}
+func NewReleaseAwayService(state VoiceRoomState, publisher realtime.Publisher, tracker Tracker) *ReleaseAwayService {
+	return &ReleaseAwayService{state: state, events: newAwayEvents(state, publisher), tracker: tracker}
 }
 
 func (s *ReleaseAwayService) Execute(ctx context.Context, in ReleaseAwayInput) error {
@@ -34,10 +35,14 @@ func (s *ReleaseAwayService) Execute(ctx context.Context, in ReleaseAwayInput) e
 	}
 
 	logAwayCleared(*removed, "connection_closed")
-	if err := s.events.publishCurrentAwayList(ctx, removed.RoomID); err != nil {
-		return ErrVoiceStateUnavailable(err)
+	pubErr := s.events.publishCurrentAwayList(ctx, removed.RoomID)
+	if pubErr == nil {
+		s.events.publishEnded(ctx, removed.RoomID, removed.UserID, AwayEndedConnectionClosed)
 	}
-	s.events.publishEnded(ctx, removed.RoomID, removed.UserID, AwayEndedConnectionClosed)
+	logTrackingFailure("away_ended", removed.RoomID, "", s.tracker.OnAwayEnded(ctx, TrackAwayEndedEvent{RoomID: removed.RoomID, UserID: removed.UserID, At: time.Now().UTC()}))
+	if pubErr != nil {
+		return ErrVoiceStateUnavailable(pubErr)
+	}
 	return nil
 }
 
