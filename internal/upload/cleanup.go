@@ -26,11 +26,24 @@ func (c *Cleaner) DeleteForMessage(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
+	return c.deleteAttachments(ctx, q, rows)
+}
+
+func (c *Cleaner) DeleteForDMMessage(ctx context.Context, id uuid.UUID) error {
+	q := New(c.pool)
+	rows, err := q.DMMessageAttachments(ctx, pgtype.UUID{Bytes: id, Valid: true})
+	if err != nil {
+		return err
+	}
+	return c.deleteAttachments(ctx, q, rows)
+}
+
+func (c *Cleaner) deleteAttachments(ctx context.Context, q *Queries, rows []Attachment) error {
 	for _, item := range rows {
-		if err = c.store.Delete(ctx, item.ObjectKey); err != nil {
+		if err := c.store.Delete(ctx, item.ObjectKey); err != nil {
 			return err
 		}
-		if err = q.DeleteAttachmentByID(ctx, item.ID); err != nil {
+		if err := q.DeleteAttachmentByID(ctx, item.ID); err != nil {
 			return err
 		}
 	}
@@ -107,6 +120,7 @@ func (c *Cleaner) reconcile(ctx context.Context, objects []storage.ObjectInfo, f
 		}
 		if err := q.DeleteAttachmentByID(ctx, row.ID); err != nil {
 			failures++
+			log.Printf("upload.reconcile_delete_failed level=error attachment_id=%s err=%q", row.ID, err)
 			continue
 		}
 		missing++
@@ -124,6 +138,7 @@ func (c *Cleaner) removeOrphans(ctx context.Context, q *Queries, objects []stora
 		exists, err := q.AttachmentKeyExists(ctx, object.Key)
 		if err != nil {
 			failures++
+			log.Printf("upload.orphan_check_failed level=error key=%q err=%q", object.Key, err)
 			continue
 		}
 		if exists {
@@ -131,6 +146,7 @@ func (c *Cleaner) removeOrphans(ctx context.Context, q *Queries, objects []stora
 		}
 		if err := c.store.Delete(ctx, object.Key); err != nil {
 			failures++
+			log.Printf("upload.orphan_delete_failed level=error key=%q err=%q", object.Key, err)
 			continue
 		}
 		orphaned++

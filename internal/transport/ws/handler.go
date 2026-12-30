@@ -105,5 +105,5 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func connectTopics(claims httpx.UserClaims) []realtime.Topic {
-	return []realtime.Topic{realtime.GlobalPresenceTopic, realtime.RoomListTopicFor(claims.CanModerate())}
+	return []realtime.Topic{realtime.GlobalPresenceTopic, realtime.RoomListTopicFor(claims.CanModerate()), realtime.UserTopic(claims.UserID)}
 }

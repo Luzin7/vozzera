@@ -26,7 +26,7 @@ func (q *Queries) AttachmentKeyExists(ctx context.Context, objectKey string) (bo
 
 const createAttachment = `-- name: CreateAttachment :one
 INSERT INTO attachments (id, owner_id, object_key, content_type, size_bytes)
-VALUES ($1, $2, $3, $4, $5) RETURNING id, owner_id, object_key, content_type, size_bytes, message_id, created_at
+VALUES ($1, $2, $3, $4, $5) RETURNING id, owner_id, object_key, content_type, size_bytes, message_id, created_at, dm_message_id
 `
 
 type CreateAttachmentParams struct {
@@ -54,8 +54,42 @@ func (q *Queries) CreateAttachment(ctx context.Context, arg CreateAttachmentPara
 		&i.SizeBytes,
 		&i.MessageID,
 		&i.CreatedAt,
+		&i.DmMessageID,
 	)
 	return i, err
+}
+
+const dMMessageAttachments = `-- name: DMMessageAttachments :many
+SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at, dm_message_id FROM attachments WHERE dm_message_id = $1
+`
+
+func (q *Queries) DMMessageAttachments(ctx context.Context, dmMessageID pgtype.UUID) ([]Attachment, error) {
+	rows, err := q.db.Query(ctx, dMMessageAttachments, dmMessageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Attachment
+	for rows.Next() {
+		var i Attachment
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.ObjectKey,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.MessageID,
+			&i.CreatedAt,
+			&i.DmMessageID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteAttachmentByID = `-- name: DeleteAttachmentByID :exec
@@ -68,7 +102,9 @@ func (q *Queries) DeleteAttachmentByID(ctx context.Context, id uuid.UUID) error 
 }
 
 const deleteUnattached = `-- name: DeleteUnattached :one
-DELETE FROM attachments WHERE id = $1 AND owner_id = $2 AND message_id IS NULL RETURNING object_key
+DELETE FROM attachments
+WHERE id = $1 AND owner_id = $2 AND message_id IS NULL AND dm_message_id IS NULL
+RETURNING object_key
 `
 
 type DeleteUnattachedParams struct {
@@ -84,7 +120,7 @@ func (q *Queries) DeleteUnattached(ctx context.Context, arg DeleteUnattachedPara
 }
 
 const getAttachment = `-- name: GetAttachment :one
-SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at FROM attachments WHERE id = $1
+SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at, dm_message_id FROM attachments WHERE id = $1
 `
 
 func (q *Queries) GetAttachment(ctx context.Context, id uuid.UUID) (Attachment, error) {
@@ -98,12 +134,47 @@ func (q *Queries) GetAttachment(ctx context.Context, id uuid.UUID) (Attachment, 
 		&i.SizeBytes,
 		&i.MessageID,
 		&i.CreatedAt,
+		&i.DmMessageID,
+	)
+	return i, err
+}
+
+const getDMMessageAttachment = `-- name: GetDMMessageAttachment :one
+SELECT a.id, a.owner_id, a.object_key, a.content_type, a.size_bytes, a.message_id, a.created_at, a.dm_message_id, dm.dm_conversation_id FROM attachments a JOIN dm_messages dm ON dm.id = a.dm_message_id
+WHERE a.id = $1 AND dm.deleted_at IS NULL
+`
+
+type GetDMMessageAttachmentRow struct {
+	ID               uuid.UUID   `json:"id"`
+	OwnerID          uuid.UUID   `json:"owner_id"`
+	ObjectKey        string      `json:"object_key"`
+	ContentType      string      `json:"content_type"`
+	SizeBytes        int64       `json:"size_bytes"`
+	MessageID        pgtype.UUID `json:"message_id"`
+	CreatedAt        time.Time   `json:"created_at"`
+	DmMessageID      pgtype.UUID `json:"dm_message_id"`
+	DmConversationID uuid.UUID   `json:"dm_conversation_id"`
+}
+
+func (q *Queries) GetDMMessageAttachment(ctx context.Context, id uuid.UUID) (GetDMMessageAttachmentRow, error) {
+	row := q.db.QueryRow(ctx, getDMMessageAttachment, id)
+	var i GetDMMessageAttachmentRow
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.ObjectKey,
+		&i.ContentType,
+		&i.SizeBytes,
+		&i.MessageID,
+		&i.CreatedAt,
+		&i.DmMessageID,
+		&i.DmConversationID,
 	)
 	return i, err
 }
 
 const getMessageAttachment = `-- name: GetMessageAttachment :one
-SELECT a.id, a.owner_id, a.object_key, a.content_type, a.size_bytes, a.message_id, a.created_at, m.room_id FROM attachments a JOIN messages m ON m.id = a.message_id
+SELECT a.id, a.owner_id, a.object_key, a.content_type, a.size_bytes, a.message_id, a.created_at, a.dm_message_id, m.room_id FROM attachments a JOIN messages m ON m.id = a.message_id
 WHERE a.id = $1 AND m.deleted_at IS NULL
 `
 
@@ -115,6 +186,7 @@ type GetMessageAttachmentRow struct {
 	SizeBytes   int64       `json:"size_bytes"`
 	MessageID   pgtype.UUID `json:"message_id"`
 	CreatedAt   time.Time   `json:"created_at"`
+	DmMessageID pgtype.UUID `json:"dm_message_id"`
 	RoomID      uuid.UUID   `json:"room_id"`
 }
 
@@ -129,15 +201,20 @@ func (q *Queries) GetMessageAttachment(ctx context.Context, id uuid.UUID) (GetMe
 		&i.SizeBytes,
 		&i.MessageID,
 		&i.CreatedAt,
+		&i.DmMessageID,
 		&i.RoomID,
 	)
 	return i, err
 }
 
 const lockExpired = `-- name: LockExpired :one
-SELECT a.id, a.owner_id, a.object_key, a.content_type, a.size_bytes, a.message_id, a.created_at FROM attachments a
+SELECT a.id, a.owner_id, a.object_key, a.content_type, a.size_bytes, a.message_id, a.created_at, a.dm_message_id FROM attachments a
 WHERE a.created_at < now() - interval '1 hour'
-AND (a.message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.id = a.message_id AND m.deleted_at IS NOT NULL))
+AND (
+    (a.message_id IS NULL AND a.dm_message_id IS NULL)
+    OR EXISTS (SELECT 1 FROM messages m WHERE m.id = a.message_id AND m.deleted_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM dm_messages dm WHERE dm.id = a.dm_message_id AND dm.deleted_at IS NOT NULL)
+)
 ORDER BY a.created_at LIMIT 1 FOR UPDATE OF a SKIP LOCKED
 `
 
@@ -152,6 +229,7 @@ func (q *Queries) LockExpired(ctx context.Context) (Attachment, error) {
 		&i.SizeBytes,
 		&i.MessageID,
 		&i.CreatedAt,
+		&i.DmMessageID,
 	)
 	return i, err
 }
@@ -168,7 +246,9 @@ func (q *Queries) LockOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error
 }
 
 const lockUnattached = `-- name: LockUnattached :one
-SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at FROM attachments WHERE id = $1 AND owner_id = $2 AND message_id IS NULL FOR UPDATE
+SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at, dm_message_id FROM attachments
+WHERE id = $1 AND owner_id = $2 AND message_id IS NULL AND dm_message_id IS NULL
+FOR UPDATE
 `
 
 type LockUnattachedParams struct {
@@ -187,12 +267,13 @@ func (q *Queries) LockUnattached(ctx context.Context, arg LockUnattachedParams) 
 		&i.SizeBytes,
 		&i.MessageID,
 		&i.CreatedAt,
+		&i.DmMessageID,
 	)
 	return i, err
 }
 
 const messageAttachments = `-- name: MessageAttachments :many
-SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at FROM attachments WHERE message_id = $1
+SELECT id, owner_id, object_key, content_type, size_bytes, message_id, created_at, dm_message_id FROM attachments WHERE message_id = $1
 `
 
 func (q *Queries) MessageAttachments(ctx context.Context, messageID pgtype.UUID) ([]Attachment, error) {
@@ -212,6 +293,7 @@ func (q *Queries) MessageAttachments(ctx context.Context, messageID pgtype.UUID)
 			&i.SizeBytes,
 			&i.MessageID,
 			&i.CreatedAt,
+			&i.DmMessageID,
 		); err != nil {
 			return nil, err
 		}

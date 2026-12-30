@@ -103,7 +103,7 @@ ORDER BY r.message_id, MIN(r.created_at), r.emoji;
 
 -- name: ClaimAttachment :one
 UPDATE attachments SET message_id = $1
-WHERE id = $2 AND owner_id = $3 AND message_id IS NULL
+WHERE id = $2 AND owner_id = $3 AND message_id IS NULL AND dm_message_id IS NULL
 RETURNING id, object_key, content_type, size_bytes;
 
 -- name: GetMessageAttachments :many
