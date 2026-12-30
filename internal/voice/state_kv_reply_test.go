@@ -54,3 +54,17 @@ func TestHydrateResultFromReply(t *testing.T) {
 		}
 	}
 }
+
+func TestBoolFlagFrom(t *testing.T) {
+	if got, err := boolFlagFrom(int64(1)); err != nil || !got {
+		t.Fatalf("int64(1) = %v, %v, want true, nil", got, err)
+	}
+	if got, err := boolFlagFrom(int64(0)); err != nil || got {
+		t.Fatalf("int64(0) = %v, %v, want false, nil", got, err)
+	}
+	for name, val := range map[string]any{"two": int64(2), "string": "1", "bool": true, "nil": nil} {
+		if _, err := boolFlagFrom(val); !errors.Is(err, errUnexpectedScriptReply) {
+			t.Errorf("%s: err = %v, want errUnexpectedScriptReply", name, err)
+		}
+	}
+}

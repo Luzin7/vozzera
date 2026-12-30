@@ -58,6 +58,19 @@ type PasswordResetToken struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type PushSubscription struct {
+	ID                  uuid.UUID          `json:"id"`
+	UserID              uuid.UUID          `json:"user_id"`
+	Endpoint            string             `json:"endpoint"`
+	P256dh              string             `json:"p256dh"`
+	Auth                string             `json:"auth"`
+	UserAgent           string             `json:"user_agent"`
+	ConsecutiveFailures int32              `json:"consecutive_failures"`
+	LastErrorAt         pgtype.Timestamptz `json:"last_error_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
+}
+
 type Room struct {
 	ID        uuid.UUID          `json:"id"`
 	Name      string             `json:"name"`

@@ -5,6 +5,7 @@ local function open_session(key, ms, mode)
   end
 end
 
+local is_new = redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 and 1 or 0
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('INCR', KEYS[4])
 redis.call('SADD', KEYS[5], ARGV[9])
@@ -30,4 +31,4 @@ redis.call('EXPIRE', KEYS[3], ARGV[8])
 redis.call('EXPIRE', KEYS[4], ARGV[8])
 redis.call('EXPIRE', KEYS[5], ARGV[8])
 
-return {redis.call('HGETALL', KEYS[1]), cleared_room, cleared_entry, redis.call('GET', KEYS[3]) or ''}
+return {redis.call('HGETALL', KEYS[1]), cleared_room, cleared_entry, redis.call('GET', KEYS[3]) or '', is_new}

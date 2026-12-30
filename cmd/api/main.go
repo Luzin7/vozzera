@@ -19,6 +19,7 @@ import (
 	"github.com/Luzin7/vozzera-backend/internal/infra/mailjet"
 	"github.com/Luzin7/vozzera-backend/internal/infra/r2"
 	"github.com/Luzin7/vozzera-backend/internal/presence"
+	"github.com/Luzin7/vozzera-backend/internal/push"
 	"github.com/Luzin7/vozzera-backend/internal/room"
 	"github.com/Luzin7/vozzera-backend/internal/shared/config"
 	shareddb "github.com/Luzin7/vozzera-backend/internal/shared/db"
@@ -111,7 +112,30 @@ func main() {
 
 	authQueries := auth.New(pool)
 	chatQueries := chat.New(pool)
+	pushQueries := push.New(pool)
 	roomQueries := room.New(pool)
+
+	var pushDispatcher *push.Dispatcher
+	var chatPushNotifier chat.PushNotifier
+	var voicePushNotifier voice.PushNotifier
+	if cfg.PushConfig.Enabled() {
+		pushClient := push.NewWebPushClient(push.WebPushClientConfig{
+			PublicKey:  cfg.PushConfig.PublicKey,
+			PrivateKey: cfg.PushConfig.PrivateKey,
+			Subject:    cfg.PushConfig.Subject,
+		})
+		pushDispatcher = push.NewDispatcher(push.DispatcherDeps{
+			Repo:   pushQueries,
+			Sender: push.NewSender(pushQueries, pushClient),
+			Rooms:  pushRoomReader{queries: roomQueries},
+			Voice:  pushVoiceReader{state: voiceState},
+		})
+		chatPushNotifier = chatPushAdapter{dispatcher: pushDispatcher}
+		voicePushNotifier = voicePushAdapter{dispatcher: pushDispatcher}
+		log.Printf("push.enabled")
+	} else {
+		log.Printf("push.disabled")
+	}
 
 	hub := realtime.NewHub()
 
@@ -127,7 +151,7 @@ func main() {
 	hub.AddConnectionClosedHook(voice.NewReleaseAwayOnCloseHook(releaseAwaySvc, instanceID))
 	go hub.Run()
 
-	sender := chat.NewSendMessageService(chatQueries, hub)
+	sender := chat.NewSendMessageService(chatQueries, hub, chat.WithPushNotifier(chatPushNotifier))
 	profileNotifier := auth.NewProfileBroadcaster(authQueries, hub)
 	avatarHandler := auth.NewAvatarHandler(nil, nil, nil, nil, profileNotifier)
 	var imageHandler http.Handler = upload.NewHandler(nil, nil, 0, 0)
@@ -238,6 +262,7 @@ func main() {
 		"/api/rooms/":          {Limit: 120, Window: time.Minute},
 		"/api/voice/webhook":   {Limit: 120, Window: time.Minute},
 		"/api/presence":        {Limit: 60, Window: time.Minute},
+		"/api/push/":           {Limit: 30, Window: time.Minute},
 		"/api/me":              {Limit: 60, Window: time.Minute},
 		"/api/activity/":       {Limit: 30, Window: time.Minute},
 		"/api/users/":          {Limit: 600, Window: time.Minute, SharedAcrossPaths: true},
@@ -316,6 +341,13 @@ func main() {
 		Publisher:  hub,
 		Leaves:     recentLeaves,
 		Tracker:    voiceTracker,
+		Notifier:   voicePushNotifier,
+	})
+	push.RegisterHandlers(mux, push.HandlerDeps{
+		Repo:      pushQueries,
+		AuthMW:    authMw,
+		Enabled:   cfg.PushConfig.Enabled(),
+		PublicKey: cfg.PushConfig.PublicKey,
 	})
 	tracking.RegisterHandlers(mux, tracking.HandlerDeps{
 		Service: trackingSvc,
@@ -369,6 +401,9 @@ func main() {
 	if mailDispatcher != nil {
 		mailDispatcher.Close(shutdownCtx)
 	}
+	if pushDispatcher != nil {
+		pushDispatcher.Close(shutdownCtx)
+	}
 
 	if err := hub.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Erro durante drenagem do Hub de WebSockets: %v", err)
@@ -405,6 +440,9 @@ func validateBootConfig(cfg *config.Config) error {
 		return err
 	}
 	if err := cfg.UploadConfig.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.PushConfig.Validate(); err != nil {
 		return err
 	}
 	if !cfg.IsProduction() {
@@ -522,4 +560,75 @@ func logKeyValueStartup(ctx context.Context, client *redis.Client, prefix string
 
 	log.Printf("kv.connected server_version=%s prefix=%s pool_size=%d", version, prefix, client.Options().PoolSize)
 	return true
+}
+
+type pushRoomReader struct {
+	queries *room.Queries
+}
+
+func (r pushRoomReader) GetRoomInfo(ctx context.Context, roomID uuid.UUID) (push.RoomInfo, error) {
+	row, err := r.queries.GetRoomByID(ctx, roomID)
+	if err != nil {
+		return push.RoomInfo{}, err
+	}
+	return push.RoomInfo{
+		Name:      row.Name,
+		StaffOnly: row.StaffOnly,
+		HasVoice:  row.HasVoice,
+	}, nil
+}
+
+type pushVoiceReader struct {
+	state voice.VoiceRoomState
+}
+
+func (r pushVoiceReader) ActiveUserIDs(ctx context.Context, roomID uuid.UUID) ([]uuid.UUID, error) {
+	snap, err := r.state.Snapshot(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]struct{}, len(snap.Participants))
+	ids := make([]uuid.UUID, 0, len(snap.Participants))
+	for _, p := range snap.Participants {
+		id, parseErr := uuid.Parse(p.UserID)
+		if parseErr != nil {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+type chatPushAdapter struct {
+	dispatcher *push.Dispatcher
+}
+
+func (a chatPushAdapter) NotifyMessage(event chat.MessagePushEvent) {
+	body := event.Username + ": " + event.Content
+	if event.Content == "" {
+		body = event.Username + " enviou um anexo"
+	}
+	a.dispatcher.Enqueue(push.Job{
+		Kind:     push.KindChat,
+		RoomID:   event.RoomID,
+		SenderID: event.SenderID,
+		Body:     body,
+	})
+}
+
+type voicePushAdapter struct {
+	dispatcher *push.Dispatcher
+}
+
+func (a voicePushAdapter) NotifyVoiceJoin(event voice.VoiceJoinPushEvent) {
+	a.dispatcher.Enqueue(push.Job{
+		Kind:     push.KindVoice,
+		RoomID:   event.RoomID,
+		SenderID: event.UserID,
+		Body:     event.Username + " entrou na chamada",
+	})
 }
